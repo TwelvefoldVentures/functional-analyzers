@@ -1,0 +1,124 @@
+using System.Collections.Immutable;
+using System.Composition;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Rename;
+using Twelvefold.FunctionalAnalyzers.Helpers;
+
+namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
+
+[ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(TestMethodNamingCodeFixProvider))]
+[Shared]
+public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
+{
+    public override ImmutableArray<string> FixableDiagnosticIds =>
+        ImmutableArray.Create(RuleIdentifiers.TestMethodNaming);
+
+    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+
+    public override async Task RegisterCodeFixesAsync(CodeFixContext context)
+    {
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
+        var diagnostic = context.Diagnostics.First();
+        var diagnosticSpan = diagnostic.Location.SourceSpan;
+
+        var methodDeclaration = root.FindToken(diagnosticSpan.Start)
+            .Parent?
+            .AncestorsAndSelf()
+            .OfType<MethodDeclarationSyntax>()
+            .FirstOrDefault();
+
+        if (methodDeclaration is null)
+        {
+            return;
+        }
+
+        var oldName = methodDeclaration.Identifier.Text;
+        var newName = ConvertToPascalCase(oldName);
+
+        context.RegisterCodeFix(
+            CodeAction.Create(
+                title: $"Rename to '{newName}'",
+                createChangedSolution: cancellationToken => RenameMethodAsync(context.Document, methodDeclaration, newName, cancellationToken),
+                equivalenceKey: nameof(TestMethodNamingCodeFixProvider)),
+            diagnostic);
+    }
+
+    private static async Task<Solution> RenameMethodAsync(
+        Document document,
+        MethodDeclarationSyntax methodDeclaration,
+        string newName,
+        CancellationToken cancellationToken)
+    {
+        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        if (semanticModel is null)
+        {
+            return document.Project.Solution;
+        }
+
+        var methodSymbol = semanticModel.GetDeclaredSymbol(methodDeclaration, cancellationToken);
+        if (methodSymbol is null)
+        {
+            return document.Project.Solution;
+        }
+
+        var solution = document.Project.Solution;
+        var newSolution = await Renamer.RenameSymbolAsync(
+            solution,
+            methodSymbol,
+            new SymbolRenameOptions(),
+            newName,
+            cancellationToken).ConfigureAwait(false);
+
+        return newSolution;
+    }
+
+    private static string ConvertToPascalCase(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return name;
+        }
+
+        // Remove underscores and capitalize following non-underscore character
+        var builder = new StringBuilder();
+        bool capitalizeNext = false;
+
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+
+            if (c == '_')
+            {
+                // Skip underscores and mark next non-underscore character for capitalization
+                capitalizeNext = true;
+                continue;
+            }
+
+            if (capitalizeNext)
+            {
+                builder.Append(char.ToUpperInvariant(c));
+                capitalizeNext = false;
+            }
+            else if (i == 0)
+            {
+                // Ensure first character is uppercase
+                builder.Append(char.ToUpperInvariant(c));
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+
+        return builder.ToString();
+    }
+}

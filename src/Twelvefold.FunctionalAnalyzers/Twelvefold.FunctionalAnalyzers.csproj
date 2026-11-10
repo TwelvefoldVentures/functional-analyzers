@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IsPackable>true</IsPackable>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <!-- RS1038: Workspaces is required for CodeFixProvider implementations.
+         Code fixes only run in IDEs which always have Workspaces available.
+         Command-line compilation uses analyzers only, not code fixes.
+         RS2003: Release tracking can't discover analyzers during local builds
+         (IncludeBuildOutput=false). Analyzers are properly found when consumed
+         as a NuGet package. -->
+    <NoWarn>$(NoWarn);RS1038;RS2003</NoWarn>
+    <AssemblyTitle>Twelvefold Functional Analyzer Rules</AssemblyTitle>
+    <Description>Roslyn analyzers enforcing Twelvefold Ventures functional guardrails.</Description>
+    <PackageId>Twelvefold.FunctionalAnalyzers</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Analyzer-only package: no lib/ folder and no dependencies for consumers. -->
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <!-- snupkg can't carry symbols for analyzers/ assets, so embed the PDB in the DLL instead. -->
+    <DebugType>embedded</DebugType>
+    <IncludeSymbols>false</IncludeSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- netstandard2.0 analyzer requires older CodeAnalysis/System.Composition than net9.0 test project -->
+    <PackageReference Include="Microsoft.CodeAnalysis.Common" VersionOverride="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" VersionOverride="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" VersionOverride="4.12.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="System.Composition" VersionOverride="8.0.0" PrivateAssets="all" />
+    <PackageReference Include="System.Composition.AttributedModel" VersionOverride="8.0.0" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Twelvefold.FunctionalAnalyzers/Twelvefold.FunctionalAnalyzers.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Twelvefold.FunctionalAnalyzers.Tests/Twelvefold.FunctionalAnalyzers.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings Condition="'$(TargetFramework)' != 'netstandard2.0'">enable</ImplicitUsings>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>AllEnabledByDefault</AnalysisMode>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <!-- Package metadata (only the analyzer project is packable). -->
+  <PropertyGroup>
+    <Authors>Twelvefold Ventures</Authors>
+    <Company>Twelvefold Ventures LLC</Company>
+    <Copyright>Copyright 2026 Twelvefold Ventures LLC</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/TwelvefoldVentures/functional-analyzers</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/TwelvefoldVentures/functional-analyzers</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>roslyn analyzers functional csharp languageext</PackageTags>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
