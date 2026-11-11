@@ -1,0 +1,4 @@
+<Project>
+  <!-- Stops MSBuild from picking up the repository's build settings: the smoke test
+       consumes the analyzer as an outside project would, from the packed .nupkg. -->
+</Project>
