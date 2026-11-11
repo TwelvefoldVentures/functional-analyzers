@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Superseded PR pushes cancel; every push to main runs to completion.
+  # Superseded PR pushes cancel. On main, a running build is never cancelled (a queued
+  # one can still be replaced by a newer push, which then tests the newer commit).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -58,7 +59,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Pack with the oldest supported SDK, the one most consumers' builds resemble.
+      # Pack with the .NET 10 SDK. The analyzer compiles against Roslyn 4.12 (the documented
+      # floor: .NET 9 SDK / VS 17.12), but no job loads it into a 4.12 compiler; .NET 9 is
+      # out of support, so the floor is declared, not exercised.
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           dotnet-version: 10.0.x

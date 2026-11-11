@@ -61,8 +61,10 @@ jobs:
           jq --arg v "$version" '.sdk.version = $v | .sdk.rollForward = "latestPatch"' global.json > global.json.tmp
           mv global.json.tmp global.json
           dotnet --version
-      - name: Pack
-        run: dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
+      - name: Pack (fresh build, so the SDK 11 test builds above can't be reused)
+        run: |
+          rm -rf src/Twelvefold.FunctionalAnalyzers/bin src/Twelvefold.FunctionalAnalyzers/obj
+          dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
       - name: Check package contents
         run: eng/check-package.sh artifacts/Twelvefold.FunctionalAnalyzers.*.nupkg
       - name: Smoke test
