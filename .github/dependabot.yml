@@ -16,6 +16,8 @@ updates:
         update-types: ["version-update:semver-major"]
       # The analyzer's Roslyn and System.Composition VersionOverrides are the compiler
       # floor users need. Raise them deliberately, with a release note (see AGENTS.md).
+      # This also freezes the tests' Roslyn (5.9.0 in Directory.Packages.props): bump
+      # that by hand too, in its own PR.
       - dependency-name: "Microsoft.CodeAnalysis.Common"
       - dependency-name: "Microsoft.CodeAnalysis.CSharp"
       - dependency-name: "Microsoft.CodeAnalysis.CSharp.Workspaces"
