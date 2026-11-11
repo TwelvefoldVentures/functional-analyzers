@@ -32,27 +32,41 @@ jobs:
       id-token: write
       actions: read # lets Claude read CI results on PRs
     steps:
-      # A fork PR's checkout controls AGENTS.md, CLAUDE.md and .claude/settings.json (hooks), and
-      # this job holds secrets and a write token. The comment author check above doesn't cover
-      # that, and issue_comment payloads don't say where the PR came from, so ask the API.
-      - name: Refuse fork pull requests
+      # Two checks the author_association filter above can't make:
+      # 1. The requester must have write access to THIS repository. MEMBER means any org
+      #    member, and this job hands Claude a write token and asks it to push a branch.
+      # 2. On a PR, the head must be this repository. A fork's checkout controls AGENTS.md,
+      #    CLAUDE.md and .claude/settings.json (hooks), and issue_comment payloads don't
+      #    say where the PR came from, so ask the API.
+      - name: Require write access and a same-repository PR
         id: guard
-        if: github.event.issue.pull_request
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.issue.number }}
           REPO: ${{ github.repository }}
+          ACTOR: ${{ github.event.comment.user.login || github.event.issue.user.login }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+          NUMBER: ${{ github.event.issue.number }}
         run: |
-          head_repo=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.repo.full_name // ""')
-          if [[ "$head_repo" != "$REPO" ]]; then
-            echo "PR #$PR comes from '${head_repo:-a deleted fork}'; @claude only runs on same-repository PRs." >&2
-            echo "fork=true" >> "$GITHUB_OUTPUT"
+          permission=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)
+          case "$permission" in
+            admin|maintain|write) ;;
+            *)
+              echo "@$ACTOR has '$permission' access to $REPO; @claude needs write access." >&2
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+          esac
+          if [[ "$IS_PR" == "true" ]]; then
+            head_repo=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""')
+            if [[ "$head_repo" != "$REPO" ]]; then
+              echo "PR #$NUMBER comes from '${head_repo:-a deleted fork}'; @claude only runs on same-repository PRs." >&2
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
-      - if: steps.guard.outputs.fork != 'true'
+      - if: steps.guard.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - if: steps.guard.outputs.fork != 'true'
+      - if: steps.guard.outputs.skip != 'true'
         uses: anthropics/claude-code-action@ed670b4cf9de2a5a570d130d2f6197b9e543cd64 # v1.0.240
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
