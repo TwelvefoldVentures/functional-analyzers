@@ -6,9 +6,21 @@ updates:
       interval: weekly
     groups:
       roslyn:
-        patterns: ["Microsoft.CodeAnalysis*"]
+        patterns: ["Microsoft.CodeAnalysis.Analyzers"]
       test:
         patterns: ["xunit*", "Microsoft.NET.Test.Sdk", "Microsoft.Testing.*", "Roslynator.*"]
+    ignore:
+      # The v4 test leg pins LanguageExt.Core 4.x on purpose; a major bump would quietly
+      # turn it into a second v5 leg. Move the v5 leg forward by hand.
+      - dependency-name: "LanguageExt.Core"
+        update-types: ["version-update:semver-major"]
+      # The analyzer's Roslyn and System.Composition VersionOverrides are the compiler
+      # floor users need. Raise them deliberately, with a release note (see AGENTS.md).
+      - dependency-name: "Microsoft.CodeAnalysis.Common"
+      - dependency-name: "Microsoft.CodeAnalysis.CSharp"
+      - dependency-name: "Microsoft.CodeAnalysis.CSharp.Workspaces"
+      - dependency-name: "Microsoft.CodeAnalysis.Workspaces.Common"
+      - dependency-name: "System.Composition*"
   - package-ecosystem: github-actions
     directory: /
     schedule:

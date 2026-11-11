@@ -53,8 +53,7 @@ jobs:
       - name: Smoke test
         run: |
           version=$(dotnet msbuild src/Twelvefold.FunctionalAnalyzers -getProperty:Version)
-          eng/smoke.sh "$version" 4.4.9
-          eng/smoke.sh "$version" 5.0.0-beta-78
+          eng/smoke.sh "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package

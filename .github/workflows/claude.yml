@@ -32,10 +32,28 @@ jobs:
       id-token: write
       actions: read # lets Claude read CI results on PRs
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fork PR's checkout controls AGENTS.md, CLAUDE.md and .claude/settings.json (hooks), and
+      # this job holds secrets and a write token. The comment author check above doesn't cover
+      # that, and issue_comment payloads don't say where the PR came from, so ask the API.
+      - name: Refuse fork pull requests
+        id: guard
+        if: github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          head_repo=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.repo.full_name // ""')
+          if [[ "$head_repo" != "$REPO" ]]; then
+            echo "PR #$PR comes from '${head_repo:-a deleted fork}'; @claude only runs on same-repository PRs." >&2
+            echo "fork=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.guard.outputs.fork != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@ed670b4cf9de2a5a570d130d2f6197b9e543cd64 # v1.0.240
+      - if: steps.guard.outputs.fork != 'true'
+        uses: anthropics/claude-code-action@ed670b4cf9de2a5a570d130d2f6197b9e543cd64 # v1.0.240
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}

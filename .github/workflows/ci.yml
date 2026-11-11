@@ -21,15 +21,20 @@ jobs:
       matrix:
         tfm: [net10.0, net11.0]
         lext: ['4', '5']
+        include:
+          # Each runtime leg builds with its own SDK (only one installed), so the
+          # .NET 10 SDK is exercised too, not just the newest.
+          - tfm: net10.0
+            sdk: 10.0.x
+          - tfm: net11.0
+            sdk: 11.0.x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
-          dotnet-version: |
-            10.0.x
-            11.0.x
+          dotnet-version: ${{ matrix.sdk }}
       - name: Build and test
         env:
           TFM: ${{ matrix.tfm }}
@@ -43,11 +48,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Pack with the oldest supported SDK, the one most consumers' builds resemble.
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
-          dotnet-version: |
-            10.0.x
-            11.0.x
+          dotnet-version: 10.0.x
       - name: Pack
         run: dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
       - name: Check package contents
@@ -55,8 +59,7 @@ jobs:
       - name: Smoke test (install the package and check which rules fire)
         run: |
           version=$(dotnet msbuild src/Twelvefold.FunctionalAnalyzers -getProperty:Version)
-          eng/smoke.sh "$version" 4.4.9
-          eng/smoke.sh "$version" 5.0.0-beta-78
+          eng/smoke.sh "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
