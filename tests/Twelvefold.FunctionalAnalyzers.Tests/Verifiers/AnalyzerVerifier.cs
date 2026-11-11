@@ -39,7 +39,6 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
         .WithMetadataReferences(CSharpTestOptions.Default.MetadataReferences.Concat(new[]
         {
             MetadataReference.CreateFromFile(typeof(Option<>).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Core.Functional.ApplicationError).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(ILogger).Assembly.Location)
         }))
         .AddAllowedCompilerDiagnosticId("CS1591"); // Missing XML comment - allowed globally as it's not relevant to analyzer tests
@@ -91,9 +90,10 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
     /// Gets test options, adding specific allowed compiler diagnostics if needed.
     /// </summary>
     /// <param name="allowedDiagnosticIds">Additional compiler diagnostic IDs to allow for this specific test.</param>
-    private static CSharpTestOptions GetTestOptions(params string[] allowedDiagnosticIds)
+    private static CSharpTestOptions GetTestOptions(DiagnosticDescriptor descriptor, params string[] allowedDiagnosticIds)
     {
-        var options = DefaultTestOptions;
+        // Turn the rule on explicitly so rules that are off by default (TFT001) are still exercised.
+        var options = DefaultTestOptions.AddConfigOption($"dotnet_diagnostic.{descriptor.Id}.severity", "warning");
         foreach (var id in allowedDiagnosticIds)
         {
             options = options.AddAllowedCompilerDiagnosticId(id);
@@ -118,7 +118,7 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
         params string[] allowedCompilerDiagnostics)
     {
         var descriptor = GetPrimaryDescriptor(diagnosticId);
-        var options = GetTestOptions(allowedCompilerDiagnostics);
+        var options = GetTestOptions(descriptor, allowedCompilerDiagnostics);
         var verifier = new TestVerifier(descriptor, options);
 
         return verifier.VerifyDiagnosticAsync(
@@ -144,7 +144,7 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
         params string[] allowedCompilerDiagnostics)
     {
         var descriptor = GetPrimaryDescriptor(diagnosticId);
-        var options = GetTestOptions(allowedCompilerDiagnostics);
+        var options = GetTestOptions(descriptor, allowedCompilerDiagnostics);
         var verifier = new TestVerifier(descriptor, options);
 
         return verifier.VerifyNoDiagnosticAsync(
@@ -169,12 +169,32 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
         params string[] allowedCompilerDiagnostics)
     {
         var descriptor = GetPrimaryDescriptor(diagnosticId);
-        var options = GetTestOptions(allowedCompilerDiagnostics);
+        var options = GetTestOptions(descriptor, allowedCompilerDiagnostics);
         var verifier = new TestVerifier(descriptor, options);
 
         return verifier.VerifyDiagnosticAndFixAsync(
             source,
             fixedSource,
+            additionalFiles: null,
+            equivalenceKey: null,
+            options: options,
+            cancellationToken: CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Verifies that the analyzer reports the marked diagnostic and that no code fix is offered for it.
+    /// </summary>
+    public static Task VerifyNoFixAsync(
+        string source,
+        string? diagnosticId = null,
+        params string[] allowedCompilerDiagnostics)
+    {
+        var descriptor = GetPrimaryDescriptor(diagnosticId);
+        var options = GetTestOptions(descriptor, allowedCompilerDiagnostics);
+        var verifier = new TestVerifier(descriptor, options);
+
+        return verifier.VerifyDiagnosticAndNoFixAsync(
+            source,
             additionalFiles: null,
             equivalenceKey: null,
             options: options,

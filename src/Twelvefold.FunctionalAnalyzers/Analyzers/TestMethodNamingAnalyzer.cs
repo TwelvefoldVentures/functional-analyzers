@@ -33,7 +33,7 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Check if method has [Fact] or [Theory] attribute using semantic analysis
+        // Only test methods (xUnit, NUnit, MSTest) are checked.
         if (!HasTestAttribute(context, methodDeclaration))
         {
             return;
@@ -69,11 +69,20 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            // Check for xUnit.Fact or xUnit.Theory attributes by fully qualified name
-            var fullName = attributeClass.ToDisplayString();
-            return fullName == "Xunit.FactAttribute" || fullName == "Xunit.TheoryAttribute";
+            // xUnit, NUnit and MSTest test attributes, matched by fully qualified name.
+            return TestAttributeNames.Contains(attributeClass.ToDisplayString());
         });
     }
+
+    private static readonly System.Collections.Generic.HashSet<string> TestAttributeNames = new()
+    {
+        "Xunit.FactAttribute",
+        "Xunit.TheoryAttribute",
+        "NUnit.Framework.TestAttribute",
+        "NUnit.Framework.TestCaseAttribute",
+        "Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute",
+        "Microsoft.VisualStudio.TestTools.UnitTesting.DataTestMethodAttribute",
+    };
 
     private static bool ContainsUnderscores(string methodName)
     {

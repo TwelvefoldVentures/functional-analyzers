@@ -10,143 +10,154 @@ namespace Twelvefold.FunctionalAnalyzers.Tests.Analyzers;
 [Trait("Category", "Unit")]
 public class MatchWithoutLoggingAnalyzerTests
 {
-    [Fact]
-    public async Task ReportsWhenLeftBranchLacksLogging()
-    {
-        const string source = @"using System;
-using LanguageExt;
+    private const string Usings = @"using LanguageExt;
+using LanguageExt.Common;
 using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
+";
 
-public class Sample
-{
-    private readonly ILogger<Sample> _logger;
+    private static Task VerifyDiagnosticAsync(string source) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyDiagnosticAsync(source);
 
-    public Sample(ILogger<Sample> logger) => _logger = logger;
+    private static Task VerifyNoDiagnosticAsync(string source) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoDiagnosticAsync(source);
 
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
-        => result.Match(
-            Left: left => [|Prelude.Left<ApplicationError, int>(left)|],
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
+    private static Task VerifyCodeFixAsync(string source, string fixedSource) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyCodeFixAsync(source, fixedSource);
 
-        await AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
-            .VerifyDiagnosticAsync(source).ConfigureAwait(true);
-    }
+    private static Task VerifyNoFixAsync(string source) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoFixAsync(source);
 
     [Fact]
-    public async Task CodeFixWrapsExpressionWithGuardrailHelper()
-    {
-        const string source = @"using System;
-using LanguageExt;
-using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
-
+    public Task ReportsWhenLeftBranchLacksLogging() =>
+        VerifyDiagnosticAsync(Usings + @"
 public class Sample
 {
     private readonly ILogger<Sample> _logger;
 
     public Sample(ILogger<Sample> logger) => _logger = logger;
 
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
+    public Either<Error, int> Handle(Either<Error, int> result)
         => result.Match(
-            Left: left => [|Prelude.Left<ApplicationError, int>(left)|],
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
-
-        const string fixedSource = @"using System;
-using LanguageExt;
-using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
-
-public class Sample
-{
-    private readonly ILogger<Sample> _logger;
-
-    public Sample(ILogger<Sample> logger) => _logger = logger;
-
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
-        => result.Match(
-            Left: left => global::Twelvefold.Core.Functional.FunctionalGuardrails.LogLeft<ApplicationError, int>(left, ""Sample.Handle(LanguageExt.Either<Twelvefold.Core.Functional.ApplicationError, int>)""),
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
-
-        await AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
-            .VerifyCodeFixAsync(source, fixedSource).ConfigureAwait(true);
-    }
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 
     [Fact]
-    public async Task CodeFixInsertsGuardrailWithinBlockLambda()
-    {
-        const string source = @"using System;
-using LanguageExt;
-using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
-
+    public Task DoesNotReportWhenLoggingPresent() =>
+        VerifyNoDiagnosticAsync(Usings + @"
 public class Sample
 {
     private readonly ILogger<Sample> _logger;
 
     public Sample(ILogger<Sample> logger) => _logger = logger;
 
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
-        => result.Match(
-            Left: left =>
-            {
-                return [|Prelude.Left<ApplicationError, int>(left)|];
-            },
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
-
-        const string fixedSource = @"using System;
-using LanguageExt;
-using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
-
-public class Sample
-{
-    private readonly ILogger<Sample> _logger;
-
-    public Sample(ILogger<Sample> logger) => _logger = logger;
-
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
-        => result.Match(
-            Left: left =>
-            {
-                return global::Twelvefold.Core.Functional.FunctionalGuardrails.LogLeft<ApplicationError, int>(left, ""Sample.Handle(LanguageExt.Either<Twelvefold.Core.Functional.ApplicationError, int>)"");
-            },
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
-
-        await AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
-            .VerifyCodeFixAsync(source, fixedSource).ConfigureAwait(true);
-    }
-
-    [Fact]
-    public async Task DoesNotReportWhenLoggingPresent()
-    {
-        const string source = @"using System;
-using LanguageExt;
-using Microsoft.Extensions.Logging;
-using Twelvefold.Core.Functional;
-
-public class Sample
-{
-    private readonly ILogger<Sample> _logger;
-
-    public Sample(ILogger<Sample> logger) => _logger = logger;
-
-    public Either<ApplicationError, int> Handle(Either<ApplicationError, int> result)
+    public Either<Error, int> Handle(Either<Error, int> result)
         => result.Match(
             Left: left =>
             {
                 _logger.LogWarning(""Failure"");
-                return Prelude.Left<ApplicationError, int>(left);
+                return Prelude.Left<Error, int>(left);
             },
-            Right: value => Prelude.Right<ApplicationError, int>(value));
-}";
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 
-        await AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
-            .VerifyNoDiagnosticAsync(source).ConfigureAwait(true);
-    }
+    [Fact]
+    public Task DoesNotReportWhenAcknowledgedByComment() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                // TFP002: the caller logs this failure.
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixAddsLoggingToExpressionLambdaUsingField() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixAddsLoggingInsideBlockLambdaUsingParameter() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task NoCodeFixWithoutLoggerInScope() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task NoCodeFixFromStaticMethodWithInstanceLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public static Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }

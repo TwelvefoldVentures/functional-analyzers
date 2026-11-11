@@ -5,11 +5,15 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Editing;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 
+/// <summary>
+/// Rewrites <c>task.Result</c>, <c>task.Wait()</c> and <c>task.GetAwaiter().GetResult()</c> to <c>await task</c>.
+/// Offered only inside an async method, local function or lambda: making a synchronous member async
+/// changes its signature and every caller, which is not a safe automatic fix.
+/// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BlockingTaskWaitCodeFixProvider))]
 [Shared]
 public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
@@ -22,66 +26,77 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
+        var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null || semanticModel is null)
         {
             return;
         }
 
-        var spanNode = root.FindNode(context.Span, getInnermostNodeForTie: true);
-        var memberAccess = spanNode
-            .DescendantNodesAndSelf()
-            .OfType<MemberAccessExpressionSyntax>()
-            .FirstOrDefault();
-        if (memberAccess is null)
+        var node = root.FindNode(context.Span, getInnermostNodeForTie: true);
+        if (node is ExpressionStatementSyntax statement)
+        {
+            node = statement.Expression;
+        }
+
+        if (!TryGetBlockingCall(node, out var blockingCall, out var taskExpression))
+        {
+            return;
+        }
+
+        if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true })
         {
             return;
         }
 
         context.RegisterCodeFix(
             CodeAction.Create(
-                title: "Await asynchronously",
-                createChangedDocument: cancellationToken => ReplaceWithAwaitAsync(context.Document, memberAccess, cancellationToken),
+                title: "Await instead of blocking",
+                createChangedDocument: _ =>
+                {
+                    var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}")
+                        .WithTriviaFrom(blockingCall);
+                    return Task.FromResult(context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression)));
+                },
                 equivalenceKey: nameof(BlockingTaskWaitCodeFixProvider)),
             context.Diagnostics);
     }
 
-    private static async Task<Document> ReplaceWithAwaitAsync(Document document, MemberAccessExpressionSyntax memberAccess, CancellationToken cancellationToken)
+    private static bool TryGetBlockingCall(SyntaxNode node, out ExpressionSyntax blockingCall, out ExpressionSyntax taskExpression)
     {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (semanticModel is null)
+        switch (node)
         {
-            return document;
-        }
+            // task.Result
+            case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Result" } result:
+                blockingCall = result;
+                taskExpression = result.Expression;
+                return true;
 
-        var awaitExpression = SyntaxFactory.AwaitExpression(memberAccess.Expression.WithoutTrivia())
-            .WithTriviaFrom(memberAccess.Expression);
+            // task.Wait()
+            case InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Wait" } wait } waitCall:
+                blockingCall = waitCall;
+                taskExpression = wait.Expression;
+                return true;
 
-        if (memberAccess.Parent is InvocationExpressionSyntax invocation && memberAccess.Name.Identifier.Text == "Wait")
-        {
-            var awaited = awaitExpression.WithTriviaFrom(invocation);
-            editor.ReplaceNode(invocation, awaited);
-        }
-        else
-        {
-            var awaited = awaitExpression.WithTriviaFrom(memberAccess);
-            editor.ReplaceNode(memberAccess, awaited);
-        }
-
-        var enclosingSymbol = semanticModel.GetEnclosingSymbol(memberAccess.SpanStart, cancellationToken) as IMethodSymbol;
-        if (enclosingSymbol is not null && !enclosingSymbol.IsAsync)
-        {
-            var statement = memberAccess.FirstAncestorOrSelf<StatementSyntax>();
-            if (statement is not null)
+            // task.GetAwaiter().GetResult()
+            case InvocationExpressionSyntax
             {
-                var commentTrivia = SyntaxFactory.Comment("// TODO: mark method async and propagate LanguageExt pipeline instead of blocking (TFP003)");
-                var updatedStatement = statement.WithLeadingTrivia(
-                    statement.GetLeadingTrivia().Insert(0, SyntaxFactory.ElasticCarriageReturnLineFeed)
-                        .Insert(0, commentTrivia));
-                editor.ReplaceNode(statement, updatedStatement);
-            }
-        }
+                Expression: MemberAccessExpressionSyntax
+                {
+                    Name.Identifier.ValueText: "GetResult",
+                    Expression: InvocationExpressionSyntax
+                    {
+                        Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter,
+                    },
+                },
+            } getResultCall:
+                blockingCall = getResultCall;
+                taskExpression = getAwaiter.Expression;
+                return true;
 
-        return editor.GetChangedDocument();
+            default:
+                blockingCall = null!;
+                taskExpression = null!;
+                return false;
+        }
     }
 }

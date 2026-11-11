@@ -5,11 +5,22 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Editing;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 
+/// <summary>
+/// Replaces a throw with a failure value of the member's LanguageExt return type. The generated code
+/// uses only LanguageExt APIs present in both v4 and v5:
+/// <list type="bullet">
+/// <item><c>Either&lt;Error, R&gt;</c>: <c>Left&lt;Error, R&gt;(Error.New(exception))</c>.</item>
+/// <item><c>Either&lt;L, R&gt;</c> where the exception converts to <c>L</c>: <c>Left&lt;L, R&gt;(exception)</c>.</item>
+/// <item><c>Fin&lt;A&gt;</c>: <c>Error.New(exception)</c> (implicit conversion).</item>
+/// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so).</item>
+/// </list>
+/// Any other shape (a custom error type, a rethrow, other LanguageExt types) gets no fix; the diagnostic still reports.
+/// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
+/// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(ThrowInFunctionalReturnCodeFixProvider))]
 [Shared]
 public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
@@ -22,288 +33,131 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
-        {
-            return;
-        }
-
         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-        if (semanticModel is null)
+        if (root is null || semanticModel is null)
         {
             return;
         }
 
-        var node = root.FindNode(context.Span);
+        var node = root.FindNode(context.Span, getInnermostNodeForTie: true);
         var throwStatement = node.FirstAncestorOrSelf<ThrowStatementSyntax>();
         var throwExpression = throwStatement is null ? node.FirstAncestorOrSelf<ThrowExpressionSyntax>() : null;
+        var exceptionExpression = throwStatement?.Expression ?? throwExpression?.Expression;
+        if (exceptionExpression is null)
+        {
+            return; // a bare rethrow has no exception value to convert
+        }
 
-        if (throwStatement is null && throwExpression is null)
+        var position = exceptionExpression.SpanStart;
+        var enclosing = semanticModel.GetEnclosingSymbol(position, context.CancellationToken);
+        var returnType = FunctionalTypeInspector.GetEnclosingReturnType(semanticModel, position, context.CancellationToken);
+        if (returnType is null)
         {
             return;
         }
 
-        var targetSpanStart = (throwStatement?.SpanStart ?? throwExpression!.SpanStart);
-        var containingSymbol = semanticModel.GetEnclosingSymbol(targetSpanStart, context.CancellationToken);
-        var returnType = containingSymbol switch
+        // In an async method the return statement takes the inner value; otherwise wrap it in FromResult.
+        var isAsync = enclosing is IMethodSymbol { IsAsync: true };
+        var valueType = returnType;
+        INamedTypeSymbol? wrapper = null;
+        if (FunctionalTypeInspector.TryUnwrapTaskLike(returnType, out var taskWrapper, out var inner) && inner is not null)
         {
-            IMethodSymbol methodSymbol => methodSymbol.ReturnType,
-            IPropertySymbol propertySymbol => propertySymbol.Type,
-            _ => null
-        };
+            valueType = inner;
+            wrapper = isAsync ? null : taskWrapper;
+        }
 
-        if (!FunctionalTypeInspector.ReturnsFunctionalType(returnType))
+        var names = new NameWriter(semanticModel, position);
+        var exception = exceptionExpression.WithoutTrivia().ToString();
+        var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
+        var failure = CreateFailure(valueType, exception, exceptionType, names, out var title);
+        if (failure is null)
         {
             return;
         }
+
+        if (wrapper is not null)
+        {
+            var taskType = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
+                ? "System.Threading.Tasks.ValueTask"
+                : "System.Threading.Tasks.Task";
+            failure = $"{names.Type(taskType)}.FromResult<{names.Type(valueType)}>({failure})";
+        }
+
+        var replacement = SyntaxFactory.ParseExpression(failure);
 
         context.RegisterCodeFix(
             CodeAction.Create(
-                title: "Convert throw to functional failure",
-                createChangedDocument: cancellationToken => ReplaceThrowAsync(context.Document, throwStatement, throwExpression, returnType!, containingSymbol!, cancellationToken),
+                title: title,
+                createChangedDocument: _ => Task.FromResult(Replace(context.Document, root, throwStatement, throwExpression, replacement)),
                 equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider)),
             context.Diagnostics);
     }
 
-    private static async Task<Document> ReplaceThrowAsync(
+    private static Document Replace(
         Document document,
+        SyntaxNode root,
         ThrowStatementSyntax? throwStatement,
         ThrowExpressionSyntax? throwExpression,
-        ITypeSymbol returnType,
-        ISymbol containingSymbol,
-        CancellationToken cancellationToken)
+        ExpressionSyntax replacement)
     {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        SyntaxNode newRoot = throwStatement is not null
+            ? root.ReplaceNode(
+                throwStatement,
+                SyntaxFactory.ReturnStatement(replacement)
+                    .WithReturnKeyword(SyntaxFactory.Token(SyntaxKind.ReturnKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithTriviaFrom(throwStatement))
+            : root.ReplaceNode(throwExpression!, replacement.WithTriviaFrom(throwExpression!));
 
-        if (throwStatement is not null)
-        {
-            return ReplaceThrowStatement(document, editor, throwStatement, returnType, containingSymbol);
-        }
-
-        if (throwExpression is not null)
-        {
-            return ReplaceThrowExpression(document, editor, throwExpression, returnType, containingSymbol);
-        }
-
-        return editor.GetChangedDocument();
+        return document.WithSyntaxRoot(newRoot);
     }
 
-    private static Document ReplaceThrowStatement(
-        Document document,
-        DocumentEditor editor,
-        ThrowStatementSyntax throwStatement,
-        ITypeSymbol returnType,
-        ISymbol containingSymbol)
+    private static string? CreateFailure(
+        ITypeSymbol valueType,
+        string exception,
+        ITypeSymbol? exceptionType,
+        NameWriter names,
+        out string title)
     {
-        var exceptionExpression = throwStatement.Expression;
-        var replacementExpression = CreateFunctionalExpression(returnType, exceptionExpression, containingSymbol);
-        if (replacementExpression is null)
+        title = "Return a failure instead of throwing";
+        const string errorType = "LanguageExt.Common.Error";
+
+        if (FunctionalTypeInspector.IsEither(valueType))
         {
-            return document;
+            var either = (INamedTypeSymbol)valueType;
+            var left = either.TypeArguments[0];
+            var right = either.TypeArguments[1];
+
+            string? payload = null;
+            if (FunctionalTypeInspector.IsLanguageExtError(left))
+            {
+                payload = $"{names.Type(errorType)}.New({exception})";
+            }
+            else if (exceptionType is not null && names.Compilation.ClassifyConversion(exceptionType, left).IsImplicit)
+            {
+                payload = exception;
+            }
+
+            if (payload is null)
+            {
+                return null;
+            }
+
+            title = "Return Left instead of throwing";
+            return $"{names.PreludeMember("Left")}<{names.Type(left)}, {names.Type(right)}>({payload})";
         }
 
-        var returnStatement = SyntaxFactory.ReturnStatement(replacementExpression)
-            .WithLeadingTrivia(throwStatement.GetLeadingTrivia())
-            .WithTrailingTrivia(throwStatement.GetTrailingTrivia());
-
-        editor.ReplaceNode(throwStatement, returnStatement);
-        return editor.GetChangedDocument();
-    }
-
-    private static Document ReplaceThrowExpression(
-        Document document,
-        DocumentEditor editor,
-        ThrowExpressionSyntax throwExpression,
-        ITypeSymbol returnType,
-        ISymbol containingSymbol)
-    {
-        var exceptionExpression = throwExpression.Expression;
-        var replacementExpression = CreateFunctionalExpression(returnType, exceptionExpression, containingSymbol);
-        if (replacementExpression is null)
+        if (FunctionalTypeInspector.IsFin(valueType))
         {
-            return document;
+            title = "Return a Fin failure instead of throwing";
+            return $"{names.Type(errorType)}.New({exception})";
         }
 
-        var newExpression = replacementExpression.WithTriviaFrom(throwExpression);
-
-        editor.ReplaceNode(throwExpression, newExpression);
-        return editor.GetChangedDocument();
-    }
-
-    private static InvocationExpressionSyntax? CreateFunctionalExpression(ITypeSymbol returnType, ExpressionSyntax? exceptionExpression, ISymbol containingSymbol)
-    {
-        var memberNameArgument = CreateMemberNameArgument(containingSymbol);
-
-        if (FunctionalTypeInspector.TryUnwrapTaskLike(returnType, out var wrapper, out var innerType) && wrapper is not null && innerType is not null)
+        if (FunctionalTypeInspector.IsOption(valueType))
         {
-            return CreateTaskLikeExpression(wrapper, innerType, exceptionExpression, containingSymbol);
-        }
-
-        if (FunctionalTypeInspector.IsLanguageExtEither(returnType))
-        {
-            return CreateEitherExpression((INamedTypeSymbol)returnType, exceptionExpression, memberNameArgument);
-        }
-
-        if (FunctionalTypeInspector.IsLanguageExtEitherAsync(returnType))
-        {
-            return CreateEitherAsyncExpression((INamedTypeSymbol)returnType, exceptionExpression, memberNameArgument);
-        }
-
-        if (FunctionalTypeInspector.IsLanguageExtOption(returnType) || FunctionalTypeInspector.IsLanguageExtOptionAsync(returnType))
-        {
-            return CreateOptionExpression((INamedTypeSymbol)returnType, exceptionExpression, memberNameArgument, FunctionalTypeInspector.IsLanguageExtOptionAsync(returnType));
-        }
-
-        if (FunctionalTypeInspector.IsLanguageExtTryAsync(returnType))
-        {
-            return CreateTryAsyncExpression((INamedTypeSymbol)returnType, exceptionExpression);
+            title = "Return None instead of throwing (drops the exception)";
+            return $"{names.Type(valueType)}.None";
         }
 
         return null;
-    }
-
-    private static ArgumentSyntax CreateMemberNameArgument(ISymbol containingSymbol) =>
-        SyntaxFactory.Argument(
-            SyntaxFactory.LiteralExpression(
-                SyntaxKind.StringLiteralExpression,
-                SyntaxFactory.Literal(containingSymbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))));
-
-    private static InvocationExpressionSyntax? CreateTaskLikeExpression(
-        INamedTypeSymbol wrapper,
-        ITypeSymbol innerType,
-        ExpressionSyntax? exceptionExpression,
-        ISymbol containingSymbol)
-    {
-        var innerExpression = CreateFunctionalExpression(innerType, exceptionExpression, containingSymbol);
-        if (innerExpression is null)
-        {
-            return null;
-        }
-
-        var innerTypeDisplay = innerType.ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var wrapperDisplay = wrapper.ConstructedFrom.ToDisplayString(new SymbolDisplayFormat(
-            globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
-            typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
-            genericsOptions: SymbolDisplayGenericsOptions.None,
-            miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes));
-
-        var fromResultCall = wrapperDisplay switch
-        {
-            "global::System.Threading.Tasks.Task" => $"global::System.Threading.Tasks.Task.FromResult<{innerTypeDisplay}>",
-            "global::System.Threading.Tasks.ValueTask" => $"global::System.Threading.Tasks.ValueTask.FromResult<{innerTypeDisplay}>",
-            _ => null
-        };
-
-        return fromResultCall is null
-            ? null
-            : SyntaxFactory.InvocationExpression(
-                SyntaxFactory.ParseExpression(fromResultCall),
-                SyntaxFactory.ArgumentList(
-                    SyntaxFactory.SingletonSeparatedList(
-                        SyntaxFactory.Argument(innerExpression))));
-    }
-
-    private static InvocationExpressionSyntax CreateEitherExpression(
-        INamedTypeSymbol returnType,
-        ExpressionSyntax? exceptionExpression,
-        ArgumentSyntax memberNameArgument)
-    {
-        var leftType = returnType.TypeArguments[0].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var rightType = returnType.TypeArguments[1].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var errorExpression = CreateErrorExpression(exceptionExpression);
-
-        return SyntaxFactory.InvocationExpression(
-            SyntaxFactory.ParseExpression($"global::Twelvefold.Core.Functional.FunctionalGuardrails.LogLeft<{leftType}, {rightType}>"),
-            SyntaxFactory.ArgumentList(
-                SyntaxFactory.SeparatedList(new[]
-                {
-                    SyntaxFactory.Argument(errorExpression),
-                    memberNameArgument
-                })));
-    }
-
-    private static InvocationExpressionSyntax CreateEitherAsyncExpression(
-        INamedTypeSymbol returnType,
-        ExpressionSyntax? exceptionExpression,
-        ArgumentSyntax memberNameArgument)
-    {
-        var leftType = returnType.TypeArguments[0].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var rightType = returnType.TypeArguments[1].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var errorExpression = CreateErrorExpression(exceptionExpression);
-
-        return SyntaxFactory.InvocationExpression(
-            SyntaxFactory.ParseExpression($"global::Twelvefold.Core.Functional.FunctionalGuardrails.LogLeftAsync<{leftType}, {rightType}>"),
-            SyntaxFactory.ArgumentList(
-                SyntaxFactory.SeparatedList(new[]
-                {
-                    SyntaxFactory.Argument(errorExpression),
-                    memberNameArgument
-                })));
-    }
-
-    private static InvocationExpressionSyntax CreateOptionExpression(
-        INamedTypeSymbol returnType,
-        ExpressionSyntax? exceptionExpression,
-        ArgumentSyntax memberNameArgument,
-        bool isAsync)
-    {
-        var valueType = returnType.TypeArguments[0].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var exceptionArg = SyntaxFactory.Argument(CreateExceptionExpression(exceptionExpression));
-        var args = SyntaxFactory.ArgumentList(
-            SyntaxFactory.SeparatedList(new[]
-            {
-                exceptionArg,
-                memberNameArgument
-            }));
-
-        var invocationTarget = isAsync
-            ? $"global::Twelvefold.Core.Functional.FunctionalGuardrails.LogNoneAsync<{valueType}>"
-            : $"global::Twelvefold.Core.Functional.FunctionalGuardrails.LogNone<{valueType}>";
-
-        return SyntaxFactory.InvocationExpression(
-            SyntaxFactory.ParseExpression(invocationTarget),
-            args);
-    }
-
-    private static InvocationExpressionSyntax CreateTryAsyncExpression(
-        INamedTypeSymbol returnType,
-        ExpressionSyntax? exceptionExpression)
-    {
-        var valueType = returnType.TypeArguments[0].ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        var exception = CreateExceptionExpression(exceptionExpression);
-
-        return SyntaxFactory.InvocationExpression(
-            SyntaxFactory.ParseExpression($"global::LanguageExt.Prelude.TryAsync<{valueType}>"),
-            SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(
-                SyntaxFactory.Argument(
-                    SyntaxFactory.ParenthesizedLambdaExpression()
-                        .WithAsyncKeyword(SyntaxFactory.Token(SyntaxKind.AsyncKeyword))
-                        .WithExpressionBody(
-                            SyntaxFactory.AwaitExpression(
-                                SyntaxFactory.InvocationExpression(
-                                    SyntaxFactory.ParseExpression($"global::System.Threading.Tasks.Task.FromException<{valueType}>"),
-                                    SyntaxFactory.ArgumentList(
-                                        SyntaxFactory.SingletonSeparatedList(
-                                            SyntaxFactory.Argument(exception))))))))));
-    }
-
-    private static ExpressionSyntax CreateExceptionExpression(ExpressionSyntax? exceptionExpression) =>
-        exceptionExpression?.WithoutTrivia() ?? SyntaxFactory.ObjectCreationExpression(
-            SyntaxFactory.ParseTypeName("global::System.Exception"),
-            SyntaxFactory.ArgumentList(),
-            initializer: null);
-
-    private static InvocationExpressionSyntax CreateErrorExpression(ExpressionSyntax? exceptionExpression)
-    {
-        return exceptionExpression is null
-            ? SyntaxFactory.InvocationExpression(
-                SyntaxFactory.ParseExpression("global::Twelvefold.Core.Functional.ApplicationError.Internal"),
-                SyntaxFactory.ArgumentList(
-                    SyntaxFactory.SingletonSeparatedList(
-                        SyntaxFactory.Argument(SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal("TODO: map original exception"))))))
-            : SyntaxFactory.InvocationExpression(
-                SyntaxFactory.ParseExpression("global::Twelvefold.Core.Functional.ApplicationError.FromException"),
-                SyntaxFactory.ArgumentList(
-                    SyntaxFactory.SingletonSeparatedList(
-                        SyntaxFactory.Argument(exceptionExpression.WithoutTrivia()))));
     }
 }

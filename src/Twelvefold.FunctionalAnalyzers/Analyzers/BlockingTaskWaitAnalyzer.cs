@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -33,83 +34,49 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var semanticModel = context.SemanticModel;
-        var cancellationToken = context.CancellationToken;
-        var symbolInfo = semanticModel.GetSymbolInfo(memberAccess, cancellationToken);
-        var symbol = symbolInfo.Symbol;
-
-        if (symbol is IPropertySymbol { Name: "Result" } &&
-            IsLanguageExtTaskLike(memberAccess.Expression, semanticModel, cancellationToken))
+        var location = GetBlockingCallLocation(memberAccess, context.SemanticModel, context.CancellationToken);
+        if (location is not null)
         {
-            var location = GetDiagnosticLocation(memberAccess);
-            context.ReportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.BlockingTaskWait,
-                location));
-            return;
-        }
-
-        if (symbol is IPropertySymbol { Name: "Result" })
-        {
-            return;
-        }
-
-        if (symbol is IMethodSymbol methodSymbol &&
-            string.Equals(methodSymbol.Name, "Wait", StringComparison.Ordinal) &&
-            memberAccess.Parent is InvocationExpressionSyntax &&
-            IsLanguageExtTaskLike(memberAccess.Expression, semanticModel, cancellationToken))
-        {
-            var location = GetDiagnosticLocation(memberAccess);
-            context.ReportDiagnostic(Diagnostic.Create(
-                DiagnosticDescriptors.BlockingTaskWait,
-                location));
+            context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.BlockingTaskWait, location));
         }
     }
 
-    private static Location GetDiagnosticLocation(MemberAccessExpressionSyntax memberAccess)
+    /// <summary>
+    /// Returns where to report when <paramref name="memberAccess"/> blocks on a Task or ValueTask whose result
+    /// is a LanguageExt type: <c>.Result</c>, <c>.Wait()</c> or <c>.GetAwaiter().GetResult()</c>.
+    /// Plain tasks are left to general-purpose analyzers such as VSTHRD002.
+    /// </summary>
+    private static Location? GetBlockingCallLocation(
+        MemberAccessExpressionSyntax memberAccess,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
     {
-        if (memberAccess.Parent is InvocationExpressionSyntax invocation)
+        switch (memberAccess.Name.Identifier.ValueText)
         {
-            if (invocation.Parent is ExpressionStatementSyntax statement)
-            {
-                return statement.GetLocation();
-            }
+            case "Result" when IsTaskOfLanguageExtType(memberAccess.Expression, semanticModel, cancellationToken)
+                               && semanticModel.GetSymbolInfo(memberAccess, cancellationToken).Symbol is IPropertySymbol:
+                return memberAccess.GetLocation();
 
-            return invocation.GetLocation();
+            case "Wait" when memberAccess.Parent is InvocationExpressionSyntax invocation
+                             && IsTaskOfLanguageExtType(memberAccess.Expression, semanticModel, cancellationToken):
+                return invocation.Parent is ExpressionStatementSyntax statement
+                    ? statement.GetLocation()
+                    : invocation.GetLocation();
+
+            case "GetResult" when memberAccess.Parent is InvocationExpressionSyntax getResult
+                                  && memberAccess.Expression is InvocationExpressionSyntax
+                                  {
+                                      Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter,
+                                  }
+                                  && IsTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken):
+                return getResult.GetLocation();
+
+            default:
+                return null;
         }
-
-        return memberAccess.GetLocation();
     }
 
-    private static bool IsLanguageExtTaskLike(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
-        return IsTaskLikeType(typeInfo.Type) || IsTaskLikeType(typeInfo.ConvertedType);
-    }
-
-    private static bool IsTaskLikeType(ITypeSymbol? type)
-    {
-        if (type is null)
-        {
-            return false;
-        }
-
-        var display = type.ToDisplayString(FunctionalTypeInspector.FullyQualifiedFormat);
-        if (display.StartsWith("global::System.Threading.Tasks.Task", StringComparison.Ordinal) ||
-            display.StartsWith("global::System.Threading.Tasks.ValueTask", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (display.StartsWith("global::LanguageExt", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (type is INamedTypeSymbol named && named.IsGenericType)
-        {
-            return IsTaskLikeType(named.ConstructedFrom);
-        }
-
-        return false;
-    }
+    private static bool IsTaskOfLanguageExtType(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        FunctionalTypeInspector.TryUnwrapTaskLike(semanticModel.GetTypeInfo(expression, cancellationToken).Type, out _, out var resultType)
+        && FunctionalTypeInspector.IsAnyLanguageExtType(resultType);
 }

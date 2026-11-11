@@ -5,15 +5,22 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Editing;
+using Microsoft.CodeAnalysis.Formatting;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 
+/// <summary>
+/// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
+/// <c>ILogger</c> local, parameter, field or property that is in scope. With no logger in scope there is
+/// no fix: adding the "// TFP002" acknowledgment comment would only silence the rule.
+/// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MatchWithoutLoggingCodeFixProvider))]
 [Shared]
 public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 {
+    private const string LoggingNamespace = "Microsoft.Extensions.Logging";
+
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.MatchWithoutLogging);
 
@@ -22,118 +29,166 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
-        {
-            return;
-        }
-
-        var leftInvocation = root.FindNode(context.Span).FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (leftInvocation is null)
-        {
-            return;
-        }
-
-        var lambda = leftInvocation.FirstAncestorOrSelf<LambdaExpressionSyntax>();
-        if (lambda is null)
-        {
-            return;
-        }
-
         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-        if (semanticModel is null)
+        if (root is null || semanticModel is null)
         {
             return;
         }
 
-        var memberSymbol = semanticModel.GetEnclosingSymbol(lambda.SpanStart, context.CancellationToken);
-        var memberName = memberSymbol?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) ?? "UnknownMember";
+        var leftExpression = root.FindNode(context.Span, getInnermostNodeForTie: true) as ExpressionSyntax;
+        var lambda = leftExpression?.FirstAncestorOrSelf<LambdaExpressionSyntax>();
+        if (leftExpression is null || lambda is null)
+        {
+            return;
+        }
+
+        var logger = FindLogger(semanticModel, lambda);
+        if (logger is null)
+        {
+            return;
+        }
 
         context.RegisterCodeFix(
             CodeAction.Create(
-                title: "Add logging before returning Left",
-                createChangedDocument: cancellationToken => ReplaceWithGuardrailAsync(context.Document, leftInvocation, memberName, cancellationToken),
+                title: $"Log with '{logger.Name}' before returning Left",
+                createChangedDocument: cancellationToken => CodeFixCleanup.FormatAsync(
+                    AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger), cancellationToken),
                 equivalenceKey: nameof(MatchWithoutLoggingCodeFixProvider)),
             context.Diagnostics);
     }
 
-    private static async Task<Document> ReplaceWithGuardrailAsync(
+    private static Document AddLogging(
         Document document,
-        InvocationExpressionSyntax leftInvocation,
-        string memberName,
-        CancellationToken cancellationToken)
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        LambdaExpressionSyntax lambda,
+        ExpressionSyntax leftExpression,
+        ISymbol logger)
     {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-
-        if (!TryCreateReplacementInvocation(leftInvocation, memberName, out var replacement))
+        var parameterName = lambda switch
         {
-            return document;
+            SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier.ValueText,
+            ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parenthesized =>
+                parenthesized.ParameterList.Parameters[0].Identifier.ValueText,
+            _ => null,
+        };
+
+        var logCall = parameterName is null
+            ? $"{logger.Name}.LogWarning(\"Returning Left\");"
+            : $"{logger.Name}.LogWarning(\"Returning Left: {{Left}}\", {parameterName});";
+        var logStatement = SyntaxFactory.ParseStatement(logCall).WithAdditionalAnnotations(Formatter.Annotation);
+
+        SyntaxNode newRoot;
+        if (lambda.Body is ExpressionSyntax body)
+        {
+            var block = SyntaxFactory.Block(
+                    logStatement,
+                    SyntaxFactory.ReturnStatement(body.WithoutTrivia()))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            var newLambda = lambda
+                .WithExpressionBody(null)
+                .WithBlock(block)
+                .WithArrowToken(lambda.ArrowToken.WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            newRoot = root.ReplaceNode(lambda, newLambda);
         }
-
-        editor.ReplaceNode(leftInvocation, replacement.WithTriviaFrom(leftInvocation));
-
-        return editor.GetChangedDocument();
-    }
-
-    private static bool TryCreateReplacementInvocation(
-        InvocationExpressionSyntax leftInvocation,
-        string memberName,
-        out InvocationExpressionSyntax replacement)
-    {
-        if (TryExtractTypeArguments(leftInvocation.Expression, out var leftType, out var rightType))
+        else
         {
-            var payloadArgument = leftInvocation.ArgumentList.Arguments.FirstOrDefault();
-            if (payloadArgument is not { Expression: { } payloadExpression })
+            var statement = leftExpression.FirstAncestorOrSelf<StatementSyntax>();
+            if (statement is null)
             {
-                replacement = leftInvocation;
-                return false;
+                return document;
             }
 
-            replacement = SyntaxFactory.InvocationExpression(
-                SyntaxFactory.ParseExpression($"global::Twelvefold.Core.Functional.FunctionalGuardrails.LogLeft<{leftType}, {rightType}>"),
-                SyntaxFactory.ArgumentList(
-                    SyntaxFactory.SeparatedList(new[]
-                    {
-                        SyntaxFactory.Argument(payloadExpression),
-                        SyntaxFactory.Argument(
-                            SyntaxFactory.LiteralExpression(
-                                SyntaxKind.StringLiteralExpression,
-                                SyntaxFactory.Literal(memberName)))
-                    })));
-            return true;
+            newRoot = root.InsertNodesBefore(statement, new[]
+            {
+                logStatement
+                    .WithLeadingTrivia(statement.GetLeadingTrivia())
+                    .WithTrailingTrivia(statement.GetTrailingTrivia()),
+            });
         }
 
-        replacement = leftInvocation;
-        return false;
+        if (!LoggingExtensionsInScope(semanticModel, lambda.SpanStart, logger) && newRoot is CompilationUnitSyntax unit)
+        {
+            newRoot = unit.AddUsings(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(LoggingNamespace)))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+        }
+
+        return document.WithSyntaxRoot(newRoot);
     }
 
-    private static bool TryExtractTypeArguments(ExpressionSyntax expression, out string leftType, out string rightType)
+    /// <summary>
+    /// Finds an ILogger usable from the lambda: locals and parameters first, then fields and properties.
+    /// Instance members are skipped when the code is in a static context.
+    /// </summary>
+    private static ISymbol? FindLogger(SemanticModel semanticModel, LambdaExpressionSyntax lambda)
     {
-        if (expression is MemberAccessExpressionSyntax memberAccess && memberAccess.Name is GenericNameSyntax genericFromMember)
+        var position = lambda.SpanStart;
+        var isStaticContext = IsStaticContext(semanticModel.GetEnclosingSymbol(position));
+
+        ISymbol? best = null;
+        var bestRank = int.MaxValue;
+        foreach (var symbol in semanticModel.LookupSymbols(position))
         {
-            return TryExtractFromGeneric(genericFromMember, out leftType, out rightType);
+            var (type, rank) = symbol switch
+            {
+                ILocalSymbol local => (local.Type, 0),
+                IParameterSymbol parameter => (parameter.Type, 0),
+                IFieldSymbol field => (field.Type, 1),
+                IPropertySymbol property => (property.Type, 2),
+                _ => (null, int.MaxValue),
+            };
+
+            if (type is null || !IsLogger(type) || (isStaticContext && rank > 0 && !symbol.IsStatic))
+            {
+                continue;
+            }
+
+            if (rank < bestRank)
+            {
+                best = symbol;
+                bestRank = rank;
+            }
         }
 
-        if (expression is GenericNameSyntax genericName)
-        {
-            return TryExtractFromGeneric(genericName, out leftType, out rightType);
-        }
-
-        leftType = string.Empty;
-        rightType = string.Empty;
-        return false;
+        return best;
     }
 
-    private static bool TryExtractFromGeneric(GenericNameSyntax genericName, out string leftType, out string rightType)
+    private static bool IsStaticContext(ISymbol? symbol)
     {
-        if (genericName.TypeArgumentList.Arguments.Count == 2)
+        // Walk out of lambdas and local functions to the declaring member.
+        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } nested)
         {
-            leftType = genericName.TypeArgumentList.Arguments[0].ToString();
-            rightType = genericName.TypeArgumentList.Arguments[1].ToString();
-            return true;
+            if (nested.IsStatic && nested.MethodKind == MethodKind.LocalFunction)
+            {
+                return true;
+            }
+
+            symbol = nested.ContainingSymbol;
         }
 
-        leftType = string.Empty;
-        rightType = string.Empty;
-        return false;
+        return symbol?.IsStatic ?? false;
+    }
+
+    private static bool IsLogger(ITypeSymbol type) =>
+        IsLoggerInterface(type) || type.AllInterfaces.Any(IsLoggerInterface);
+
+    private static bool IsLoggerInterface(ITypeSymbol type) =>
+        type is INamedTypeSymbol { Name: "ILogger" } named
+        && named.ContainingNamespace?.ToDisplayString() == LoggingNamespace;
+
+    private static bool LoggingExtensionsInScope(SemanticModel semanticModel, int position, ISymbol logger)
+    {
+        var loggerType = logger switch
+        {
+            ILocalSymbol local => local.Type,
+            IParameterSymbol parameter => parameter.Type,
+            IFieldSymbol field => field.Type,
+            IPropertySymbol property => property.Type,
+            _ => null,
+        };
+
+        return loggerType is not null
+            && !semanticModel.LookupSymbols(position, loggerType, "LogWarning", includeReducedExtensionMethods: true).IsEmpty;
     }
 }

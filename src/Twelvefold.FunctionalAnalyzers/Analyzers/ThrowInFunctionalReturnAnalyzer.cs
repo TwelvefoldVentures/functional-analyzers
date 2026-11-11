@@ -27,13 +27,10 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeThrow(SyntaxNodeAnalysisContext context)
     {
-        var containingSymbol = context.ContainingSymbol;
-        var returnType = containingSymbol switch
-        {
-            IMethodSymbol methodSymbol => methodSymbol.ReturnType,
-            IPropertySymbol propertySymbol => propertySymbol.Type,
-            _ => null
-        };
+        // The nearest enclosing method, local function or lambda decides, so a throw inside a lambda
+        // that returns a plain value (for example one passed to Try or Eff) is left alone.
+        var returnType = FunctionalTypeInspector.GetEnclosingReturnType(
+            context.SemanticModel, context.Node.SpanStart, context.CancellationToken);
 
         if (!FunctionalTypeInspector.ReturnsFunctionalType(returnType))
         {

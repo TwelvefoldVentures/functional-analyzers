@@ -5,6 +5,7 @@
     <IsTestProject>true</IsTestProject>
     <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);LANGUAGEEXT_V$(LanguageExtVersion)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

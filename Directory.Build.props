@@ -9,6 +9,17 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
+  <!-- LanguageExt test leg: 4 (default) or 5. CI runs both: dotnet test -p:LanguageExtVersion=5 -->
+  <PropertyGroup>
+    <LanguageExtVersion Condition="'$(LanguageExtVersion)' == ''">4</LanguageExtVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Twelvefold.FunctionalAnalyzers.Tests'">
+    <BaseIntermediateOutputPath>obj/lext$(LanguageExtVersion)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin/lext$(LanguageExtVersion)/</BaseOutputPath>
+    <!-- Keep every leg's generated files out of the other leg's compile glob. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+
   <!-- Package metadata (only the analyzer project is packable). -->
   <PropertyGroup>
     <Authors>Twelvefold Ventures</Authors>

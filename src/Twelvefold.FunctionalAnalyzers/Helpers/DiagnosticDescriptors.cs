@@ -9,11 +9,11 @@ internal static class DiagnosticDescriptors
     public static DiagnosticDescriptor ThrowInFunctionalReturn { get; } = new(
         id: RuleIdentifiers.ThrowInFunctionalReturn,
         title: "Avoid throwing inside functional return types",
-        messageFormat: "Do not use 'throw' inside members that return Either/Option/TryAsync",
+        messageFormat: "Do not throw inside a member that returns a LanguageExt type; return a failure instead",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Members returning LanguageExt functional types should surface failures through Either/Option/TryAsync instead of exceptions."
+        description: "Members that return a LanguageExt type with a failure channel (Either, Option, Fin, Validation, Try, Eff, IO and others) should report failures through that channel. A throw bypasses it, so callers that handle the returned value never see the error."
     );
 
     public static DiagnosticDescriptor MatchWithoutLogging { get; } = new(
@@ -29,20 +29,20 @@ internal static class DiagnosticDescriptors
     public static DiagnosticDescriptor BlockingTaskWait { get; } = new(
         id: RuleIdentifiers.BlockingTaskWait,
         title: "Avoid blocking on LanguageExt tasks",
-        messageFormat: "Do not call synchronous wait methods on LanguageExt tasks",
+        messageFormat: "Do not block on a task that produces a LanguageExt value; await it instead",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Use async pipelines instead of blocking on Task.Result or Task.Wait()."
+        description: "Blocking with .Result, .Wait() or .GetAwaiter().GetResult() on a Task or ValueTask of a LanguageExt type risks deadlocks and thread-pool starvation. Await it instead."
     );
 
     public static DiagnosticDescriptor TestMethodNaming { get; } = new(
         id: RuleIdentifiers.TestMethodNaming,
         title: "Test methods should use PascalCase without underscores",
         messageFormat: "Test method '{0}' should use PascalCase without underscores",
-        category: "TestQuality",
+        category: "Naming",
         defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: "Test methods with [Fact] or [Theory] attributes must use PascalCase naming without underscores for consistency and readability."
+        isEnabledByDefault: false,
+        description: "Optional house-style rule, off by default. Test methods (xUnit, NUnit, MSTest) use PascalCase names without underscores. Turn it on with dotnet_diagnostic.TFT001.severity = warning."
     );
 }
