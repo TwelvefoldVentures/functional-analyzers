@@ -26,6 +26,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Backstop only: this step runs from the tagged commit's own copy of this file. The real
+      # controls are server-side: the "release tags" ruleset lets only repo admins create v* tags,
+      # and the nuget environment accepts only v* tags and needs an approval before publishing.
       - name: Tagged commit must be on main
         run: |
           git fetch --no-tags origin main
@@ -47,9 +50,15 @@ jobs:
             echo "Tag $TAG does not match project version $version" >&2
             exit 1
           fi
+      # Each runtime is tested with its own SDK, the same pairing as CI's matrix.
       - name: Test (both LanguageExt versions, both runtimes)
         run: |
           for tfm in net10.0 net11.0; do
+            major=${tfm#net}; major=${major%%.*}
+            version=$(dotnet --list-sdks | awk '{print $1}' | grep "^${major}\." | sort -V | tail -1)
+            jq --arg v "$version" '.sdk.version = $v | .sdk.rollForward = "latestPatch"' global.json > global.json.tmp
+            mv global.json.tmp global.json
+            echo "== $tfm on SDK $(dotnet --version)"
             for lext in 4 5; do
               dotnet test -c Release -p:TestTargetFramework="$tfm" -p:LanguageExtVersion="$lext"
             done
