@@ -1,8 +1,11 @@
 name: Claude Code Review
 
 # Standalone: this repository is not part of any synced instruction kit.
-# Reviews same-repository PRs only. Fork PRs never receive secrets, and the review
-# job never runs PR code, so a PR can't use the reviewer's credentials.
+# Reviews same-repository PRs only (fork PRs never receive secrets). Dependabot PRs are
+# skipped: they get Dependabot secrets, not Actions secrets, so the token would be empty.
+# The job doesn't build or run PR code, and it deletes any PR-supplied .claude/ settings
+# before Claude starts, so hooks in a PR can't run with the token. (Same-repo PR authors
+# already have write access, so this is defense in depth, not the only boundary.)
 
 on:
   pull_request:
@@ -20,7 +23,8 @@ jobs:
   review:
     if: >-
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,6 +32,8 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      - name: Drop PR-supplied Claude settings (hooks would run with the token)
+        run: rm -rf .claude
       - uses: anthropics/claude-code-action@ed670b4cf9de2a5a570d130d2f6197b9e543cd64 # v1.0.240
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
