@@ -312,4 +312,48 @@ public class Sample
         return new ValueTask<Fin<int>>(Error.New(new InvalidOperationException()));
     }
 }");
+
+    // int and Error have no common type, so a bare Error.New in a ?: branch needs C# 9 target typing.
+    // The cast makes the branch a Fin on every language version and both LanguageExt versions.
+    [Fact]
+    public Task CodeFixCastsFinFailureInConditionalBranch() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Fin<int> Run(bool ok)
+    {
+        return ok ? 1 : [|throw new InvalidOperationException()|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Fin<int> Run(bool ok)
+    {
+        return ok ? 1 : (Fin<int>)Error.New(new InvalidOperationException());
+    }
+}");
+
+    [Fact]
+    public Task CodeFixConvertsThrowInSwitchExpressionArm() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int n) => n switch
+    {
+        1 => Right<Error, int>(1),
+        _ => [|throw new InvalidOperationException()|],
+    };
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int n) => n switch
+    {
+        1 => Right<Error, int>(1),
+        _ => Left<Error, int>(Error.New(new InvalidOperationException())),
+    };
+}");
 }

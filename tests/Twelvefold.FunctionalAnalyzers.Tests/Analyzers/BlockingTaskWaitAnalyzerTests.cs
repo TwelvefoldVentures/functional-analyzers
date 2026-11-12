@@ -269,4 +269,26 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // holder?.Task.Result: the task is a member binding inside a conditional access; "await .Task" doesn't parse.
+    [Fact]
+    public async Task NoCodeFixInsideConditionalAccess()
+    {
+        const string source = Usings + @"
+public class Holder
+{
+    public Task<Option<int>> Task { get; } = null!;
+}
+
+public class Sample
+{
+    public async Task<Option<int>?> RunAsync(Holder holder)
+    {
+        return holder?[|.Task.Result|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

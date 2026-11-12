@@ -151,6 +151,12 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 continue;
             }
 
+            // A primary constructor parameter is in scope across the type body, but a static member can't use it.
+            if (isStaticContext && symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } })
+            {
+                continue;
+            }
+
             if (rank < bestRank)
             {
                 best = symbol;

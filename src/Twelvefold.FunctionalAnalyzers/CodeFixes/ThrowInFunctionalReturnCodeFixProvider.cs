@@ -49,7 +49,8 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             return; // a bare rethrow has no exception value to convert
         }
 
-        if (throwExpression is not null && !IsReturnedValue(throwExpression))
+        var isBranch = false;
+        if (throwExpression is not null && !IsReturnedValue(throwExpression, out isBranch))
         {
             return; // e.g. "s ?? throw …" in an assignment: the surrounding expression expects the plain type
         }
@@ -75,7 +76,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         var names = new NameWriter(semanticModel, position);
         var exception = exceptionExpression.WithoutTrivia().ToString();
         var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
-        var failure = CreateFailure(valueType, exception, exceptionType, names, out var title);
+        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, out var title);
         if (failure is null)
         {
             return;
@@ -101,10 +102,13 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// True when the throw expression is the value the member returns: an expression body, a return operand,
-    /// or a branch of a conditional in one of those (through parentheses).
+    /// or a branch of a conditional or switch expression in one of those (through parentheses).
+    /// <paramref name="isBranch"/> says it sits in a ?: or switch branch, where the failure must have the
+    /// functional type itself rather than rely on target typing.
     /// </summary>
-    private static bool IsReturnedValue(ThrowExpressionSyntax throwExpression)
+    private static bool IsReturnedValue(ThrowExpressionSyntax throwExpression, out bool isBranch)
     {
+        isBranch = false;
         SyntaxNode current = throwExpression;
         while (true)
         {
@@ -114,7 +118,12 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
                     current = parenthesized;
                     continue;
                 case ConditionalExpressionSyntax conditional when conditional.WhenTrue == current || conditional.WhenFalse == current:
+                    isBranch = true;
                     current = conditional;
+                    continue;
+                case SwitchExpressionArmSyntax arm when arm.Expression == current && arm.Parent is SwitchExpressionSyntax switchExpression:
+                    isBranch = true;
+                    current = switchExpression;
                     continue;
                 case ArrowExpressionClauseSyntax:
                 case ReturnStatementSyntax:
@@ -150,6 +159,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         string exception,
         ITypeSymbol? exceptionType,
         NameWriter names,
+        bool isBranch,
         out string title)
     {
         title = "Return a failure instead of throwing";
@@ -183,7 +193,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (FunctionalTypeInspector.IsFin(valueType))
         {
             title = "Return a Fin failure instead of throwing";
-            return $"{names.Type(errorType)}.New({exception})";
+            var error = $"{names.Type(errorType)}.New({exception})";
+
+            // In a ?: or switch branch, a bare Error only converts to Fin through C# 9 target typing.
+            return isBranch ? $"({names.Type(valueType)}){error}" : error;
         }
 
         if (FunctionalTypeInspector.IsOption(valueType))

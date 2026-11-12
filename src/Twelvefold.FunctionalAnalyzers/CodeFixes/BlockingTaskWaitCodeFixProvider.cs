@@ -44,6 +44,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (StartsWithBinding(taskExpression))
+        {
+            return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
+        }
+
         if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true })
         {
             return;
@@ -81,6 +86,31 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             PostfixUnaryExpressionSyntax => true,
             _ => false,
         };
+
+    /// <summary>True when the expression's leftmost part is a ?. member or element binding.</summary>
+    private static bool StartsWithBinding(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case MemberBindingExpressionSyntax:
+                case ElementBindingExpressionSyntax:
+                    return true;
+                case MemberAccessExpressionSyntax memberAccess:
+                    expression = memberAccess.Expression;
+                    continue;
+                case InvocationExpressionSyntax invocation:
+                    expression = invocation.Expression;
+                    continue;
+                case ElementAccessExpressionSyntax elementAccess:
+                    expression = elementAccess.Expression;
+                    continue;
+                default:
+                    return false;
+            }
+        }
+    }
 
     private static bool TryGetBlockingCall(SyntaxNode node, out ExpressionSyntax blockingCall, out ExpressionSyntax taskExpression)
     {

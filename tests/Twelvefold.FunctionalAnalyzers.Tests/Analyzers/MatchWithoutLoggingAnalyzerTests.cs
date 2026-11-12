@@ -215,4 +215,18 @@ public class Sample
             },
             Right: static value => Prelude.Right<Error, int>(value));
 }");
+
+    // A primary constructor parameter isn't usable from a static member (CS9105).
+    [Fact]
+    public Task NoCodeFixFromStaticMethodWithPrimaryConstructorLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample(ILogger<Sample> logger)
+{
+    public void Use() => logger.LogInformation(""in use"");
+
+    public static Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
