@@ -5,7 +5,7 @@ Roslyn analyzer package. Standalone repo: it is **not** part of any synced instr
 - `src/Twelvefold.FunctionalAnalyzers`: netstandard2.0 analyzer + code fixes. Roslyn floor is 4.12 (`VersionOverride` in the csproj). Don't raise it without a release note: it sets the minimum compiler users need.
 - `tests/Twelvefold.FunctionalAnalyzers.Tests`: xUnit v3 + Roslynator.Testing on Microsoft.Testing.Platform.
 - Verify with `dotnet build -c Release` (warnings are errors) and `dotnet test -c Release`.
-- New or changed rules: write the failing test first, update `AnalyzerReleases.Unshipped.md`, and add or update `docs/rules/<ID>.md`.
+- New or changed rules: write the failing test first, update `AnalyzerReleases.Unshipped.md`, add or update `docs/rules/<ID>.md`, and add a `CHANGELOG.md` entry. Code examples in the docs must compile on LanguageExt v4 and v5, or say which version they are for.
 - Rule IDs are public API once released. Never renumber or reuse one.
 - Code fixes must only emit code that compiles in a project with just LanguageExt (and Microsoft.Extensions.Logging where logging is involved). Never emit references to types from any specific application.
 - The package must contain only `analyzers/dotnet/cs/*.dll`, README, icon and license, with no dependencies.

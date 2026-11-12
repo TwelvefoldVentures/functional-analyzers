@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this package are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+For analyzers, a rule that reports in more places, or a change to a default severity, counts as a breaking change, because it can fail a build that passed before. Those changes only ship in a major version.
+
+## [1.0.0] - Unreleased
+
+First public release.
+
+### Added
+- **TFP001**: avoid `throw` inside members that return a LanguageExt type, with a code fix for `Either`, `Fin` and `Option`.
+- **TFP002**: log before returning `Left` from `Match`, with a code fix that uses an `ILogger` in scope.
+- **TFP003**: avoid `.Result`, `.Wait()` and `.GetAwaiter().GetResult()` on tasks of LanguageExt types, with an `await` code fix inside `async` members.
+- **TFT001**: PascalCase test method names without underscores, for xUnit, NUnit and MSTest. Off by default.
+- Support for LanguageExt v4 (4.4.x) and v5 (5.0 beta) from one package.
+
+### Changed since the internal version
+These rules ran inside the Twelvefold Ventures codebase before this package. For anyone moving from that version:
+- **TFP001** now covers `Fin`, `Validation`, `Try`, `Eff`, the remaining v4 async types and the v5 types. A `throw` inside a lambda that returns a plain value is no longer flagged.
+- **TFP003** now only flags tasks whose result is a LanguageExt type. A plain `Task<int>` is out of scope; use VSTHRD002 for that.
+- **TFT001** is off by default and in the `Naming` category.
+- The code fixes produce LanguageExt code only. The internal version produced Twelvefold-specific helpers.
