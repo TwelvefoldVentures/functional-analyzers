@@ -123,7 +123,7 @@ A: No. Without LanguageExt there is nothing for TFP001–003 to match, so they s
 A: The fix would have to guess how to build `MyError` from an exception, and it would guess wrong more often than right. The diagnostic still reports, so you write the `Left` yourself.
 
 **Q: Why is there no TFP002 fix in my static helper?**
-A: The fix needs an `ILogger` it can reach from the lambda. In a static method an instance `_logger` field isn't reachable. Pass the logger in as a parameter and the fix will use it.
+A: The fix needs an `ILogger` it can reach from the lambda. In a static method an instance `_logger` field isn't reachable. Pass the logger in as a parameter of the static method and the fix will use it. Inside a `static` lambda or static local function, only a static logger or one declared inside it will do, because nothing from outside can be captured.
 
 **Q: Does TFP003 replace general async analyzers?**
 A: No. It only covers tasks of LanguageExt types. Keep VSTHRD002 or a similar analyzer for everything else.

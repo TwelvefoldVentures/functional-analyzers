@@ -291,4 +291,102 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // C# forbids await in some places inside an async method; the fix must not emit it there.
+    [Theory]
+    [InlineData("lock (gate) { value = [|input.Result|]; }")]
+    [InlineData("try { } catch (System.Exception) when ([|input.Result|].IsSome) { value = default; }")]
+    [InlineData("value = (from a in new[] { 1 } from b in new[] { [|input.Result|] } select b).First();")]
+    public async Task NoCodeFixWhereAwaitIsNotAllowed(string statement)
+    {
+        var source = "using System.Linq;\n" + Usings + @"
+public class Sample
+{
+    private readonly object gate = new object();
+    private Option<int> value;
+
+    public object Gate => gate;
+
+    public Option<int> Value => value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        " + statement + @"
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task CodeFixParenthesizesAwaitBeforeConditionalAccess()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Error> input)
+    {
+        return [|input.Result|]?.Message;
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Error> input)
+    {
+        return (await input)?.Message;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task CodeFixParenthesizesAwaitBeforeNullForgiving()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<Error> RunAsync(Task<Error> input)
+    {
+        return [|input.Result|]!;
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<Error> RunAsync(Task<Error> input)
+    {
+        return (await input)!;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task NoCodeFixForGetAwaiterInsideConditionalAccess()
+    {
+        const string source = Usings + @"
+public class Holder
+{
+    public Task<Option<int>> GetTask() => null;
+}
+
+public class Sample
+{
+    public async Task<Option<int>?> RunAsync(Holder holder)
+    {
+        return holder?[|.GetTask().GetAwaiter().GetResult()|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

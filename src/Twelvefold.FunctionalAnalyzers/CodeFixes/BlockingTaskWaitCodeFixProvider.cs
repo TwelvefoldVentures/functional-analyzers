@@ -44,6 +44,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (!AwaitAllowedAt(blockingCall))
+        {
+            return; // lock body, catch filter, unsafe block or a later query clause: C# rejects await there
+        }
+
         if (StartsWithBinding(taskExpression))
         {
             return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
@@ -86,6 +91,39 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             PostfixUnaryExpressionSyntax => true,
             _ => false,
         };
+
+    /// <summary>
+    /// False where C# forbids await even inside an async function: a lock body (CS1996), a catch filter
+    /// (CS7094), an unsafe block (CS4004) and any query clause after the first from (CS1995).
+    /// Stops at the nearest enclosing function, since a nested lambda starts a new context.
+    /// </summary>
+    private static bool AwaitAllowedAt(SyntaxNode node)
+    {
+        var child = node;
+        foreach (var ancestor in node.Ancestors())
+        {
+            switch (ancestor)
+            {
+                case AnonymousFunctionExpressionSyntax:
+                case LocalFunctionStatementSyntax:
+                case BaseMethodDeclarationSyntax:
+                case AccessorDeclarationSyntax:
+                    return true;
+                case LockStatementSyntax @lock when @lock.Statement == child:
+                case CatchFilterClauseSyntax:
+                case UnsafeStatementSyntax:
+                    return false;
+                case QueryExpressionSyntax query when query.FromClause.Expression != child && child != query.FromClause:
+                    return false;
+                case QueryExpressionSyntax:
+                    break;
+            }
+
+            child = ancestor;
+        }
+
+        return true;
+    }
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding.</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)

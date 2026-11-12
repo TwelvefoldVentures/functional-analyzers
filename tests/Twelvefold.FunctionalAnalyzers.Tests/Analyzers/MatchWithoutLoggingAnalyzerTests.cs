@@ -229,4 +229,55 @@ public class Sample(ILogger<Sample> logger)
             Left: left => [|Prelude.Left<Error, int>(left)|],
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // A static local function can't capture the outer method's parameters (CS8421).
+    [Fact]
+    public Task NoCodeFixInStaticLocalFunctionWithOuterParameterLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+    {
+        return Inner(result);
+
+        static Either<Error, int> Inner(Either<Error, int> r) =>
+            r.Match(
+                Left: left => [|Prelude.Left<Error, int>(left)|],
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    [Fact]
+    public Task CodeFixInStaticLocalFunctionUsesItsOwnParameter() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+    {
+        return Inner(result, logger);
+
+        static Either<Error, int> Inner(Either<Error, int> r, ILogger log) =>
+            r.Match(
+                Left: left => [|Prelude.Left<Error, int>(left)|],
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+    {
+        return Inner(result, logger);
+
+        static Either<Error, int> Inner(Either<Error, int> r, ILogger log) =>
+            r.Match(
+                Left: left =>
+                {
+                    log.LogWarning(""Returning Left: {Left}"", left);
+                    return Prelude.Left<Error, int>(left);
+                },
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
 }
