@@ -126,7 +126,9 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     {
         var position = lambda.SpanStart;
         var staticBoundary = lambda.AncestorsAndSelf().FirstOrDefault(IsStaticFunction);
-        var isStaticContext = staticBoundary is not null || IsStaticContext(semanticModel.GetEnclosingSymbol(position));
+        var enclosingSymbol = semanticModel.GetEnclosingSymbol(position);
+        var isStaticContext = staticBoundary is not null || IsStaticContext(enclosingSymbol);
+        var inStruct = enclosingSymbol?.ContainingType?.IsValueType ?? false;
 
         ISymbol? best = null;
         var bestRank = int.MaxValue;
@@ -157,6 +159,19 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 continue;
             }
 
+            // Lookup returns every local in the block, including ones declared after (or around) the lambda (CS0841).
+            if (symbol is ILocalSymbol && !IsDeclaredBefore(symbol, lambda))
+            {
+                continue;
+            }
+
+            // A lambda in a struct can't reach instance members (CS1673) or primary constructor parameters (CS9111).
+            if (inStruct && (rank > 0 ? !symbol.IsStatic
+                    : symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } }))
+            {
+                continue;
+            }
+
             if (rank < bestRank)
             {
                 best = symbol;
@@ -173,6 +188,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         LocalFunctionStatementSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
         _ => false,
     };
+
+    private static bool IsDeclaredBefore(ISymbol symbol, SyntaxNode node) =>
+        symbol.DeclaringSyntaxReferences.Any(reference =>
+            reference.SyntaxTree == node.SyntaxTree && reference.Span.End <= node.SpanStart);
 
     private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode boundary) =>
         symbol.DeclaringSyntaxReferences.Any(reference =>

@@ -280,4 +280,77 @@ public class Sample
                 Right: value => Prelude.Right<Error, int>(value));
     }
 }");
+
+    // A local declared after the lambda is in lookup scope but can't be used there (CS0841);
+    // the field declared before it is the usable logger.
+    [Fact]
+    public Task CodeFixSkipsLoggerLocalDeclaredAfterLambda() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var mapped = result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+        ILogger later = factory.CreateLogger(""later"");
+        later.LogInformation(""done"");
+        return mapped;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var mapped = result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+        ILogger later = factory.CreateLogger(""later"");
+        later.LogInformation(""done"");
+        return mapped;
+    }
+}");
+
+    // A lambda in a struct can't use instance members (CS1673) or primary constructor parameters (CS9111).
+    [Fact]
+    public Task NoCodeFixInStructWithInstanceLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public struct Sample
+{
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task NoCodeFixInStructWithPrimaryConstructorLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public struct Sample(ILogger logger)
+{
+    public void Use() => logger.LogInformation(""in use"");
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
