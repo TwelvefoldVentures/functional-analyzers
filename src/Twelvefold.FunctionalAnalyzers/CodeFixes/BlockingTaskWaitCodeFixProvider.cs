@@ -96,28 +96,28 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// False where C# forbids await even inside an async function: a lock body (CS1996), a catch filter
     /// (CS7094), an unsafe context (CS4004: an unsafe block, or an unsafe member or type) and any query clause
     /// after the first from (CS1995).
-    /// Stops at the nearest enclosing function, since a nested lambda starts a new context.
+    /// The lock, catch-filter and query checks stop at the nearest enclosing function, since a nested lambda
+    /// starts a new await context. The unsafe check doesn't (see <see cref="InUnsafeContext"/>).
     /// </summary>
     private static bool AwaitAllowedAt(SyntaxNode node)
     {
+        if (InUnsafeContext(node))
+        {
+            return false;
+        }
+
         var child = node;
         foreach (var ancestor in node.Ancestors())
         {
             switch (ancestor)
             {
                 case AnonymousFunctionExpressionSyntax:
+                case LocalFunctionStatementSyntax:
+                case BaseMethodDeclarationSyntax:
+                case AccessorDeclarationSyntax:
                     return true;
-                case LocalFunctionStatementSyntax localFunction:
-                    return !localFunction.Modifiers.Any(SyntaxKind.UnsafeKeyword) && !InUnsafeType(localFunction);
-                case BaseMethodDeclarationSyntax method:
-                    return !method.Modifiers.Any(SyntaxKind.UnsafeKeyword) && !InUnsafeType(method);
-                case AccessorDeclarationSyntax accessor:
-                    return !(accessor.Parent?.Parent is BasePropertyDeclarationSyntax property
-                             && property.Modifiers.Any(SyntaxKind.UnsafeKeyword))
-                        && !InUnsafeType(accessor);
                 case LockStatementSyntax @lock when @lock.Statement == child:
                 case CatchFilterClauseSyntax:
-                case UnsafeStatementSyntax:
                     return false;
                 case QueryExpressionSyntax query when query.FromClause.Expression != child && child != query.FromClause:
                     return false;
@@ -131,8 +131,18 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         return true;
     }
 
-    private static bool InUnsafeType(SyntaxNode node) =>
-        node.Ancestors().OfType<TypeDeclarationSyntax>().Any(type => type.Modifiers.Any(SyntaxKind.UnsafeKeyword));
+    /// <summary>
+    /// An unsafe context is lexical: an unsafe block, or a local function, member or type marked unsafe,
+    /// covers everything inside it, including nested lambdas and local functions.
+    /// </summary>
+    private static bool InUnsafeContext(SyntaxNode node) =>
+        node.Ancestors().Any(ancestor => ancestor switch
+        {
+            UnsafeStatementSyntax => true,
+            LocalFunctionStatementSyntax localFunction => localFunction.Modifiers.Any(SyntaxKind.UnsafeKeyword),
+            MemberDeclarationSyntax member => member.Modifiers.Any(SyntaxKind.UnsafeKeyword),
+            _ => false,
+        });
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)

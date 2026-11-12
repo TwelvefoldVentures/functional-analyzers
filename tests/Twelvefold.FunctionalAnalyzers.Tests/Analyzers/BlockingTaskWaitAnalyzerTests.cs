@@ -429,4 +429,20 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, null, "CS1998", "CS0227", "CS4004").ConfigureAwait(true);
     }
+
+    // An unsafe context is lexical: it carries into lambdas and local functions nested in it (CS4004).
+    [Theory]
+    [InlineData("public void Run(Task<Option<int>> input) { unsafe { System.Func<Task<Option<int>>> f = async () => [|input.Result|]; } }")]
+    [InlineData("public unsafe void Run(Task<Option<int>> input) { async Task<Option<int>> Local() => [|input.Result|]; }")]
+    public async Task NoCodeFixInFunctionNestedInUnsafeContext(string member)
+    {
+        var source = Usings + @"
+public class Sample
+{
+    " + member + @"
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0227", "CS4004", "CS8321", "CS0168", "CS0219").ConfigureAwait(true);
+    }
 }
