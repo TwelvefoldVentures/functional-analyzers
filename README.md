@@ -96,7 +96,7 @@ The analyzers recognize LanguageExt types by name and don't reference LanguageEx
 |---|---|---|
 | TFP001 | `Either`, `Option`, `Fin`, `Validation`, `Try`, `Eff`, `Aff`, `TryAsync`, `TryOption`, `TryOptionAsync`, `EitherAsync`, `OptionAsync` | `Either`, `Option`, `Fin`, `Validation`, `Try`, `Eff`, `IO`, `EitherT`, `OptionT`, `FinT`, `TryT`, `ValidationT` |
 | TFP001 code fix | `Either`, `Fin`, `Option` | `Either`, `Fin`, `Option` |
-| TFP002 | `Prelude.Left` | `Prelude.Left` |
+| TFP002 | `Left(…)` from LanguageExt | `Left(…)` from LanguageExt |
 | TFP003 | `Task`/`ValueTask` of any LanguageExt type | `Task`/`ValueTask` of any LanguageExt type |
 
 Every test runs against LanguageExt.Core 4.4.9 and 5.0.0-beta-78, on .NET 10 and .NET 11.

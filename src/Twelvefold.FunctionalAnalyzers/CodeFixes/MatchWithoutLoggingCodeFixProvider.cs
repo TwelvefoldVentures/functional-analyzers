@@ -119,12 +119,14 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Finds an ILogger usable from the lambda: locals and parameters first, then fields and properties.
-    /// Instance members are skipped when the code is in a static context.
+    /// Instance members are skipped when the code is in a static context. Inside a static lambda or static
+    /// local function, locals and parameters declared outside it can't be captured, so they are skipped too.
     /// </summary>
     private static ISymbol? FindLogger(SemanticModel semanticModel, LambdaExpressionSyntax lambda)
     {
         var position = lambda.SpanStart;
-        var isStaticContext = IsStaticContext(semanticModel.GetEnclosingSymbol(position));
+        var staticBoundary = lambda.AncestorsAndSelf().FirstOrDefault(IsStaticFunction);
+        var isStaticContext = staticBoundary is not null || IsStaticContext(semanticModel.GetEnclosingSymbol(position));
 
         ISymbol? best = null;
         var bestRank = int.MaxValue;
@@ -144,6 +146,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 continue;
             }
 
+            if (rank == 0 && staticBoundary is not null && !IsDeclaredWithin(symbol, staticBoundary))
+            {
+                continue;
+            }
+
             if (rank < bestRank)
             {
                 best = symbol;
@@ -153,6 +160,17 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         return best;
     }
+
+    private static bool IsStaticFunction(SyntaxNode node) => node switch
+    {
+        AnonymousFunctionExpressionSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
+        LocalFunctionStatementSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
+        _ => false,
+    };
+
+    private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode boundary) =>
+        symbol.DeclaringSyntaxReferences.Any(reference =>
+            reference.SyntaxTree == boundary.SyntaxTree && boundary.Span.Contains(reference.Span));
 
     private static bool IsStaticContext(ISymbol? symbol)
     {

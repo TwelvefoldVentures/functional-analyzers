@@ -253,4 +253,63 @@ public class Sample
         }
     }
 }");
+
+    // A throw expression outside return position can't become a failure value: the surrounding
+    // expression expects the plain type (CS0019 for ??).
+    [Fact]
+    public Task NoCodeFixForThrowExpressionInCoalesceAssignment() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(string s)
+    {
+        var text = s ?? [|throw new ArgumentNullException(nameof(s))|];
+        return Right<Error, int>(text.Length);
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixForThrowExpressionInArgument() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return Right<Error, int>(ok ? 1 : [|throw new InvalidOperationException()|]);
+    }
+}");
+
+    [Fact]
+    public Task CodeFixConvertsThrowInConditionalReturn() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return ok ? Right<Error, int>(1) : [|throw new InvalidOperationException()|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return ok ? Right<Error, int>(1) : Left<Error, int>(Error.New(new InvalidOperationException()));
+    }
+}");
+
+    // ValueTask.FromResult only exists on .NET 5+; the constructor works on every target.
+    [Fact]
+    public Task CodeFixWrapsValueTaskWithConstructor() =>
+        VerifyCodeFixAsync(
+            MethodReturning("ValueTask<Fin<int>>"),
+            Usings + @"
+public class Sample
+{
+    public ValueTask<Fin<int>> Run()
+    {
+        return new ValueTask<Fin<int>>(Error.New(new InvalidOperationException()));
+    }
+}");
 }

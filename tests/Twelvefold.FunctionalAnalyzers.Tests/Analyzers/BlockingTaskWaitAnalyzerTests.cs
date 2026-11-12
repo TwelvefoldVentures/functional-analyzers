@@ -201,4 +201,72 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoDiagnosticAsync(source).ConfigureAwait(true);
     }
+
+    // await binds looser than member access, so await input.IsRight would mean await (input.IsRight).
+    [Fact]
+    public async Task CodeFixParenthesizesAwaitBeforeMemberAccess()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(Task<Either<Error, int>> input)
+    {
+        return [|input.Result|].IsRight;
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(Task<Either<Error, int>> input)
+    {
+        return (await input).IsRight;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task CodeFixParenthesizesAwaitBeforeInvocation()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        return [|input.GetAwaiter().GetResult()|].IfNone(0);
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        return (await input).IfNone(0);
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    // Wait(timeout) returns bool; replacing it with await would change the type and drop the timeout.
+    [Fact]
+    public async Task NoCodeFixForWaitWithTimeout()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(Task<Option<int>> input)
+    {
+        return [|input.Wait(1000)|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

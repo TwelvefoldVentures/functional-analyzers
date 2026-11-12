@@ -160,4 +160,59 @@ public class Sample
             Left: left => [|Prelude.Left<Error, int>(left)|],
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // A static lambda can't use instance members (CS8821) or capture outer locals and parameters (CS8820).
+    [Fact]
+    public Task NoCodeFixInStaticLambdaWithInstanceLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    private readonly ILogger<Sample> _logger;
+
+    public Sample(ILogger<Sample> logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: static left => [|Prelude.Left<Error, int>(left)|],
+            Right: static value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task NoCodeFixInStaticLambdaWithOuterParameterLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public static Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: static left => [|Prelude.Left<Error, int>(left)|],
+            Right: static value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixInStaticLambdaUsesStaticLogger() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private static ILogger Log { get; } = null!;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: static left => [|Prelude.Left<Error, int>(left)|],
+            Right: static value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private static ILogger Log { get; } = null!;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: static left =>
+            {
+                Log.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: static value => Prelude.Right<Error, int>(value));
+}");
 }

@@ -18,7 +18,8 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <item><c>Fin&lt;A&gt;</c>: <c>Error.New(exception)</c> (implicit conversion).</item>
 /// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so).</item>
 /// </list>
-/// Any other shape (a custom error type, a rethrow, other LanguageExt types) gets no fix; the diagnostic still reports.
+/// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
+/// LanguageExt types) gets no fix; the diagnostic still reports.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(ThrowInFunctionalReturnCodeFixProvider))]
@@ -46,6 +47,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (exceptionExpression is null)
         {
             return; // a bare rethrow has no exception value to convert
+        }
+
+        if (throwExpression is not null && !IsReturnedValue(throwExpression))
+        {
+            return; // e.g. "s ?? throw …" in an assignment: the surrounding expression expects the plain type
         }
 
         var position = exceptionExpression.SpanStart;
@@ -77,10 +83,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
         if (wrapper is not null)
         {
-            var taskType = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
-                ? "System.Threading.Tasks.ValueTask"
-                : "System.Threading.Tasks.Task";
-            failure = $"{names.Type(taskType)}.FromResult<{names.Type(valueType)}>({failure})";
+            // ValueTask.FromResult only exists on .NET 5+, so ValueTask uses its constructor, which works everywhere.
+            failure = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
+                ? $"new {names.Type(wrapper)}({failure})"
+                : $"{names.Type("System.Threading.Tasks.Task")}.FromResult<{names.Type(valueType)}>({failure})";
         }
 
         var replacement = SyntaxFactory.ParseExpression(failure);
@@ -91,6 +97,34 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
                 createChangedDocument: _ => Task.FromResult(Replace(context.Document, root, throwStatement, throwExpression, replacement)),
                 equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider)),
             context.Diagnostics);
+    }
+
+    /// <summary>
+    /// True when the throw expression is the value the member returns: an expression body, a return operand,
+    /// or a branch of a conditional in one of those (through parentheses).
+    /// </summary>
+    private static bool IsReturnedValue(ThrowExpressionSyntax throwExpression)
+    {
+        SyntaxNode current = throwExpression;
+        while (true)
+        {
+            switch (current.Parent)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized;
+                    continue;
+                case ConditionalExpressionSyntax conditional when conditional.WhenTrue == current || conditional.WhenFalse == current:
+                    current = conditional;
+                    continue;
+                case ArrowExpressionClauseSyntax:
+                case ReturnStatementSyntax:
+                    return true;
+                case LambdaExpressionSyntax lambda:
+                    return lambda.Body == current;
+                default:
+                    return false;
+            }
+        }
     }
 
     private static Document Replace(
