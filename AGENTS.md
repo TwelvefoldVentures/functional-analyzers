@@ -9,3 +9,14 @@ Roslyn analyzer package. Standalone repo: it is **not** part of any synced instr
 - Rule IDs are public API once released. Never renumber or reuse one.
 - Code fixes must only emit code that compiles in a project with just LanguageExt (and Microsoft.Extensions.Logging where logging is involved). Never emit references to types from any specific application.
 - The package must contain only `analyzers/dotnet/cs/*.dll`, README, icon and license, with no dependencies.
+
+## Code Review Rules
+
+For automated PR reviewers (Codex, Claude). Report P0/P1 issues; skip style the build already enforces.
+
+- **Analyzer correctness:** flag false positives (warnings on correct code), false negatives (missed cases the rule claims to cover), and any behavior that differs between LanguageExt v4 and v5 without a test on each.
+- **Code fixes must compile:** a fix that can emit code that doesn't compile in a project with only LanguageExt (plus Microsoft.Extensions.Logging for TFP002) is a P1. So is any reference to an application-specific type.
+- **Public API:** rule IDs, default severities, categories and enabled-by-default flags are public. A change to any of them without a matching `AnalyzerReleases.*.md` entry is a P1. Renumbering or reusing an ID is a P0.
+- **Tests:** every behavior change needs a test that failed before it. Version-specific tests sit under `#if LANGUAGEEXT_V4` / `LANGUAGEEXT_V5`.
+- **Package shape:** anything that adds files outside `analyzers/dotnet/cs`, README, icon or license, or adds a package dependency, is a P1. `eng/check-package.sh` enforces this, so a change to the script needs a reason.
+- **Workflows:** actions stay SHA-pinned. `release.yml`'s publish job stays in the `nuget` environment, uses `NuGet/login` (no stored API key), and never runs on pull requests. A workflow that runs PR code with secrets is a P0.

@@ -12,6 +12,8 @@
   <!-- LanguageExt test leg: 4 (default) or 5. CI runs both: dotnet test -p:LanguageExtVersion=5 -->
   <PropertyGroup>
     <LanguageExtVersion Condition="'$(LanguageExtVersion)' == ''">4</LanguageExtVersion>
+    <!-- Test runtime: net10.0 (default) or net11.0. CI runs both: -p:TestTargetFramework=net11.0 -->
+    <TestTargetFramework Condition="'$(TestTargetFramework)' == ''">net10.0</TestTargetFramework>
   </PropertyGroup>
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Twelvefold.FunctionalAnalyzers.Tests'">
     <BaseIntermediateOutputPath>obj/lext$(LanguageExtVersion)/</BaseIntermediateOutputPath>
@@ -31,8 +33,6 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>roslyn analyzers functional csharp languageext</PackageTags>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <Version>1.0.0</Version>
   </PropertyGroup>
 </Project>

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded PR pushes cancel. On main, a running build is never cancelled (a queued
+  # one can still be replaced by a newer push, which then tests the newer commit).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.tfm }}, LanguageExt v${{ matrix.lext }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tfm: [net10.0, net11.0]
+        lext: ['4', '5']
+        include:
+          # Each runtime leg builds with its own SDK (only one installed), so the
+          # .NET 10 SDK is exercised too, not just the newest.
+          - tfm: net10.0
+            sdk: 10.0.x
+          - tfm: net11.0
+            sdk: 11.0.x
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+      - name: Pin the SDK to the installed ${{ matrix.sdk }} (runners preinstall others)
+        env:
+          SDK: ${{ matrix.sdk }}
+        run: |
+          major="${SDK%%.*}"
+          version=$(dotnet --list-sdks | awk '{print $1}' | grep "^${major}\." | sort -V | tail -1)
+          jq --arg v "$version" '.sdk.version = $v | .sdk.rollForward = "latestPatch"' global.json > global.json.tmp
+          mv global.json.tmp global.json
+          dotnet --version
+      - name: Build and test
+        env:
+          TFM: ${{ matrix.tfm }}
+          LEXT: ${{ matrix.lext }}
+        run: dotnet test -c Release -p:TestTargetFramework="$TFM" -p:LanguageExtVersion="$LEXT"
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pack with the .NET 10 SDK. The analyzer compiles against Roslyn 4.12 (the documented
+      # floor: .NET 9 SDK / VS 17.12), but no job loads it into a 4.12 compiler; .NET 9 is
+      # out of support, so the floor is declared, not exercised.
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Pin the SDK to the installed 10.0.x (runners preinstall others)
+        env:
+          SDK: '10.0.x'
+        run: |
+          major="${SDK%%.*}"
+          version=$(dotnet --list-sdks | awk '{print $1}' | grep "^${major}\." | sort -V | tail -1)
+          jq --arg v "$version" '.sdk.version = $v | .sdk.rollForward = "latestPatch"' global.json > global.json.tmp
+          mv global.json.tmp global.json
+          dotnet --version
+      - name: Pack
+        run: dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
+      - name: Check package contents
+        run: eng/check-package.sh artifacts/Twelvefold.FunctionalAnalyzers.*.nupkg
+      - name: Smoke test (install the package and check which rules fire)
+        run: |
+          version=$(dotnet msbuild src/Twelvefold.FunctionalAnalyzers -getProperty:Version)
+          eng/smoke.sh "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: artifacts/*.nupkg
+          if-no-files-found: error

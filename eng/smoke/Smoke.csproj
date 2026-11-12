@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Consumes the packed analyzer and asserts which rules fire (see eng/smoke.sh). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <SmokeLanguageExtVersion Condition="'$(SmokeLanguageExtVersion)' == ''">4.4.9</SmokeLanguageExtVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="$(AnalyzerVersion)" PrivateAssets="all" />
+    <PackageReference Include="LanguageExt.Core" Version="$(SmokeLanguageExtVersion)" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableTft001)' == 'true'">
+    <GlobalAnalyzerConfigFiles Include="tft001-on.globalconfig" />
+  </ItemGroup>
+</Project>

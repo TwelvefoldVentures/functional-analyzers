@@ -427,3 +427,7 @@ FodyWeavers.xsd
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
 
+
+# Local package output and the smoke test package cache
+artifacts/
+eng/smoke/.packages/
