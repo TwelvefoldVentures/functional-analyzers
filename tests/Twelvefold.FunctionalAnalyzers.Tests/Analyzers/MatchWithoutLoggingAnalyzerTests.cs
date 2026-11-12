@@ -353,4 +353,62 @@ public struct Sample(ILogger logger)
             Left: left => [|Prelude.Left<Error, int>(left)|],
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // A field initializer can't refer to instance members (CS0236).
+    [Fact]
+    public Task NoCodeFixInFieldInitializerWithInstanceLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+
+    public ILogger Logger => _logger;
+
+    private readonly System.Func<Either<Error, int>, Either<Error, int>> _handle =
+        r => r.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+
+    public Either<Error, int> Handle(Either<Error, int> r) => _handle(r);
+}");
+
+    // A lambda can't capture an in, ref or out parameter (CS1628).
+    [Theory]
+    [InlineData("in")]
+    [InlineData("ref")]
+    public Task NoCodeFixWithByRefLoggerParameter(string refKind) =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public static Either<Error, int> Handle(Either<Error, int> result, " + refKind + @" ILogger logger)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task DoesNotReportWhenAcknowledgedAfterArrow() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => // TFP002: the caller logs this failure.
+                Prelude.Left<Error, int>(left),
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A comment after the argument's comma belongs to the separator, not the lambda.
+    [Fact]
+    public Task ReportsWhenCommentIsAfterTheArgument() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|], // TFP002: logged upstream
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
