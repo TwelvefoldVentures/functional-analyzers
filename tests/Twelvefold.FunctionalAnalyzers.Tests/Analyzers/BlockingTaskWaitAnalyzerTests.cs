@@ -389,4 +389,44 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // The null-forgiving ! must not hide the ?. binding: "await .Task!" doesn't parse either.
+    [Fact]
+    public async Task NoCodeFixInsideConditionalAccessThroughNullForgiving()
+    {
+        const string source = Usings + @"
+public class Holder
+{
+    public Task<Option<int>> Task { get; } = null;
+}
+
+public class Sample
+{
+    public async Task<Option<int>?> RunAsync(Holder holder)
+    {
+        return holder?[|.Task!.Result|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    // An unsafe method or type makes the whole body an unsafe context, where await isn't allowed (CS4004).
+    [Theory]
+    [InlineData("public unsafe class Sample", "public async Task<Option<int>> RunAsync")]
+    [InlineData("public class Sample", "public unsafe async Task<Option<int>> RunAsync")]
+    public async Task NoCodeFixInUnsafeMemberOrType(string classDeclaration, string methodDeclaration)
+    {
+        var source = Usings + classDeclaration + @"
+{
+    " + methodDeclaration + @"(Task<Option<int>> input)
+    {
+        return [|input.Result|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0227", "CS4004").ConfigureAwait(true);
+    }
 }

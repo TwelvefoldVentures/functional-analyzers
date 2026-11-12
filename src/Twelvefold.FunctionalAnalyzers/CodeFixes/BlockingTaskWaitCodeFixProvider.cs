@@ -94,7 +94,8 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// False where C# forbids await even inside an async function: a lock body (CS1996), a catch filter
-    /// (CS7094), an unsafe block (CS4004) and any query clause after the first from (CS1995).
+    /// (CS7094), an unsafe context (CS4004: an unsafe block, or an unsafe member or type) and any query clause
+    /// after the first from (CS1995).
     /// Stops at the nearest enclosing function, since a nested lambda starts a new context.
     /// </summary>
     private static bool AwaitAllowedAt(SyntaxNode node)
@@ -105,10 +106,15 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             switch (ancestor)
             {
                 case AnonymousFunctionExpressionSyntax:
-                case LocalFunctionStatementSyntax:
-                case BaseMethodDeclarationSyntax:
-                case AccessorDeclarationSyntax:
                     return true;
+                case LocalFunctionStatementSyntax localFunction:
+                    return !localFunction.Modifiers.Any(SyntaxKind.UnsafeKeyword) && !InUnsafeType(localFunction);
+                case BaseMethodDeclarationSyntax method:
+                    return !method.Modifiers.Any(SyntaxKind.UnsafeKeyword) && !InUnsafeType(method);
+                case AccessorDeclarationSyntax accessor:
+                    return !(accessor.Parent?.Parent is BasePropertyDeclarationSyntax property
+                             && property.Modifiers.Any(SyntaxKind.UnsafeKeyword))
+                        && !InUnsafeType(accessor);
                 case LockStatementSyntax @lock when @lock.Statement == child:
                 case CatchFilterClauseSyntax:
                 case UnsafeStatementSyntax:
@@ -125,7 +131,10 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         return true;
     }
 
-    /// <summary>True when the expression's leftmost part is a ?. member or element binding.</summary>
+    private static bool InUnsafeType(SyntaxNode node) =>
+        node.Ancestors().OfType<TypeDeclarationSyntax>().Any(type => type.Modifiers.Any(SyntaxKind.UnsafeKeyword));
+
+    /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)
     {
         while (true)
@@ -143,6 +152,12 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                     continue;
                 case ElementAccessExpressionSyntax elementAccess:
                     expression = elementAccess.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax postfix:
+                    expression = postfix.Operand;
+                    continue;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
                     continue;
                 default:
                     return false;
