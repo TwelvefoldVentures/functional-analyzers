@@ -202,6 +202,24 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
     }
 
     /// <summary>
+    /// Verifies that no code fix is offered when the project also contains <paramref name="otherSources"/>,
+    /// each as its own document after <paramref name="source"/>.
+    /// </summary>
+    public static Task VerifyNoFixWithOtherDocumentsAsync(string source, params string[] otherSources)
+    {
+        var descriptor = GetPrimaryDescriptor();
+        var options = GetTestOptions(descriptor);
+        var verifier = new TestVerifier(descriptor, options);
+
+        return verifier.VerifyDiagnosticAndNoFixAsync(
+            source,
+            additionalFiles: otherSources,
+            equivalenceKey: null,
+            options: options,
+            cancellationToken: CancellationToken.None);
+    }
+
+    /// <summary>
     /// Test verifier class that inherits from XunitDiagnosticVerifier to use xUnit assertions.
     /// </summary>
     private sealed class TestVerifier : XunitDiagnosticVerifier<TAnalyzer, TCodeFix>

@@ -114,7 +114,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             or AccessorDeclarationSyntax
             or CompilationUnitSyntax); // top-level statements: scan the whole file
 
-        return function is not null && function.DescendantNodes().Any(descendant =>
+        // A nested lambda or local function (or, for top-level code, a type declared in the file) is its own
+        // function: nothing by-ref inside it can be live across an await out here.
+        return function is not null && function.DescendantNodes(child => child == function || child
+            is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseTypeDeclarationSyntax))
+            .Any(descendant =>
         {
             if (descendant is CommonForEachStatementSyntax forEach)
             {

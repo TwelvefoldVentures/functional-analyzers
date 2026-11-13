@@ -100,4 +100,22 @@ public class SampleTests
     [Xunit.Fact]
     public void AddsItem() { }
 }");
+
+    // In a partial class the clash is reported on the later declaration, here in the file the rename doesn't touch.
+    [Fact]
+    public Task NoCodeFixWhenNewNameIsTakenInAnotherPartialFile() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyNoFixWithOtherDocumentsAsync(
+                FrameworkStubs + @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void [|Adds_Item|]() { }
+}",
+                @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+}");
 }

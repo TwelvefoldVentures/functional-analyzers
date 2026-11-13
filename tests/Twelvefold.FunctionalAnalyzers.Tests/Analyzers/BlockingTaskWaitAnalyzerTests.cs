@@ -667,4 +667,39 @@ Console.WriteLine(result);
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, null, "CS8805").ConfigureAwait(true);
     }
+
+    // A ref struct inside a nested lambda is never live across the await, so the fix is still offered. The
+    // StringBuilder.Append($"…") call checks that an interpolated-string handler doesn't turn the fix off either.
+    [Fact]
+    public async Task CodeFixStillOfferedWithHandlerAndNestedSpan()
+    {
+        const string source = @"using System;
+using System.Text;
+" + Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        builder.Append($""count: {builder.Length}"");
+        Func<int> length = () => ""abc"".AsSpan().Length;
+        return [|input.Result|].IsSome ? length() : 0;
+    }
+}";
+
+        const string fixedSource = @"using System;
+using System.Text;
+" + Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        builder.Append($""count: {builder.Length}"");
+        Func<int> length = () => ""abc"".AsSpan().Length;
+        return (await input).IsSome ? length() : 0;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

@@ -39,27 +39,39 @@ internal static class CompileCheck
         return false;
     }
 
-    /// <summary>The same check for a fix that changes a solution (a rename), over every document it changed or added.</summary>
-    public static async Task<bool> AddsErrorsAsync(Solution original, Solution changed, CancellationToken cancellationToken)
+    /// <summary>
+    /// The same check for a fix that changes a solution (a rename), over every document it changed or added and
+    /// every document in <paramref name="alsoCheck"/>. An error can land in a document whose text didn't change:
+    /// a clash with a member in another part of a partial type is reported on whichever declaration comes later.
+    /// </summary>
+    public static async Task<bool> AddsErrorsAsync(
+        Solution original,
+        Solution changed,
+        IEnumerable<DocumentId> alsoCheck,
+        CancellationToken cancellationToken)
     {
+        var documentIds = new HashSet<DocumentId>(alsoCheck);
         foreach (var projectChanges in changed.GetChanges(original).GetProjectChanges())
         {
-            foreach (var documentId in projectChanges.GetChangedDocuments().Concat(projectChanges.GetAddedDocuments()))
-            {
-                var after = changed.GetDocument(documentId);
-                if (after is null)
-                {
-                    continue;
-                }
+            documentIds.UnionWith(projectChanges.GetChangedDocuments());
+            documentIds.UnionWith(projectChanges.GetAddedDocuments());
+        }
 
-                var before = original.GetDocument(documentId);
-                var addsErrors = before is null
-                    ? (await CountErrorsAsync(after, cancellationToken).ConfigureAwait(false)).Count > 0
-                    : await AddsErrorsAsync(before, after, cancellationToken).ConfigureAwait(false);
-                if (addsErrors)
-                {
-                    return true;
-                }
+        foreach (var documentId in documentIds)
+        {
+            var after = changed.GetDocument(documentId);
+            if (after is null)
+            {
+                continue;
+            }
+
+            var before = original.GetDocument(documentId);
+            var addsErrors = before is null
+                ? (await CountErrorsAsync(after, cancellationToken).ConfigureAwait(false)).Count > 0
+                : await AddsErrorsAsync(before, after, cancellationToken).ConfigureAwait(false);
+            if (addsErrors)
+            {
+                return true;
             }
         }
 
