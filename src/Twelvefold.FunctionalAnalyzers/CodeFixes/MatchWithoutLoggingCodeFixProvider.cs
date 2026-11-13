@@ -256,7 +256,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// <summary>
     /// Adds <c>using Microsoft.Extensions.Logging;</c> where the file keeps its usings: after the file's usings,
     /// or, when the file has none, after the usings of the innermost namespace around the fix that has some.
-    /// In a file with no usings at all it goes at the top, below any header comment.
+    /// It goes after the last of those usings that sits outside every <c>#if</c> group, so it applies in every
+    /// build configuration; when they are all conditional, there is no safe place and the using isn't added (the
+    /// compile check then drops that logger). In a file with no usings at all it goes at the top, below the file
+    /// header: the comments before the first doc comment or directive.
     /// </summary>
     private static SyntaxNode AddLoggingUsing(SyntaxNode root, string newLine)
     {
@@ -271,25 +274,72 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         if (unit.Usings.Count > 0)
         {
-            return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(Indentation(unit.Usings.Last()))));
+            return InsertAfterUnconditionalUsing(unit, unit.Usings, directive) is { } usings ? unit.WithUsings(usings) : unit;
         }
 
         var inserted = unit.GetAnnotatedNodes(Inserted).FirstOrDefault();
         var namespaceWithUsings = inserted?.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault(ns => ns.Usings.Count > 0);
         if (namespaceWithUsings is not null)
         {
-            var updated = namespaceWithUsings.WithUsings(
-                namespaceWithUsings.Usings.Add(directive.WithLeadingTrivia(Indentation(namespaceWithUsings.Usings.Last()))));
-            return unit.ReplaceNode(namespaceWithUsings, updated);
+            return InsertAfterUnconditionalUsing(unit, namespaceWithUsings.Usings, directive) is { } usings
+                ? unit.ReplaceNode(namespaceWithUsings, namespaceWithUsings.WithUsings(usings))
+                : unit;
         }
 
-        // No usings anywhere: the file header (the first token's leading trivia) stays first, then the using and a
-        // blank line.
+        // No usings anywhere: the file header stays first, then the using and a blank line. A doc comment or a
+        // directive (#if, #nullable) belongs to what follows, so the header ends before the first of those.
         var firstToken = unit.GetFirstToken(includeZeroWidth: true);
-        var header = firstToken.LeadingTrivia;
-        unit = unit.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(SyntaxFactory.EndOfLine(newLine)));
-        return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(header)));
+        var leading = firstToken.LeadingTrivia;
+        var headerEnd = 0;
+        while (headerEnd < leading.Count && !IsDocCommentOrDirective(leading[headerEnd]))
+        {
+            headerEnd++;
+        }
+
+        while (headerEnd > 0 && leading[headerEnd - 1].IsKind(SyntaxKind.WhitespaceTrivia))
+        {
+            headerEnd--;
+        }
+
+        var rest = SyntaxFactory.TriviaList(SyntaxFactory.EndOfLine(newLine)).AddRange(leading.Skip(headerEnd));
+        unit = unit.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(rest));
+        return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
+
+    private static SyntaxList<UsingDirectiveSyntax>? InsertAfterUnconditionalUsing(
+        CompilationUnitSyntax unit,
+        SyntaxList<UsingDirectiveSyntax> usings,
+        UsingDirectiveSyntax directive)
+    {
+        var conditionals = unit.DescendantTrivia()
+            .Where(trivia => trivia.IsDirective)
+            .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
+            .ToList();
+        for (var i = usings.Count - 1; i >= 0; i--)
+        {
+            if (OpenConditionals(conditionals, usings[i].SpanStart) == 0)
+            {
+                return usings.Insert(i + 1, directive.WithLeadingTrivia(Indentation(usings[i])));
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>How many <c>#if</c> groups are open at <paramref name="position"/>.</summary>
+    private static int OpenConditionals(IList<DirectiveTriviaSyntax> directives, int position) =>
+        directives.Where(d => d.SpanStart < position).Sum(d => d switch
+        {
+            IfDirectiveTriviaSyntax => 1,
+            EndIfDirectiveTriviaSyntax => -1,
+            _ => 0,
+        });
+
+    private static bool IsDocCommentOrDirective(SyntaxTrivia trivia) =>
+        trivia.IsDirective
+        || trivia.IsKind(SyntaxKind.DisabledTextTrivia)
+        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     /// <summary>
     /// The ILogger locals, parameters, fields and properties in scope at the lambda, in the order the fix prefers

@@ -890,4 +890,88 @@ public class C
                 return Prelude.Left<Error, int>(e);
             });
 }");
+
+    // PR #9 review: the new using goes after the last using outside any #if group. Appending after a using inside
+    // an active group would make the logging extension exist only in that configuration.
+    [Fact]
+    public Task CodeFixAddsUsingOutsideConditionalUsingGroup() =>
+        VerifyCodeFixAsync(
+            @"#define EXTRA
+using LanguageExt;
+using LanguageExt.Common;
+#if EXTRA
+using System.Text;
+#endif
+
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            @"#define EXTRA
+using LanguageExt;
+using LanguageExt.Common;
+using Microsoft.Extensions.Logging;
+#if EXTRA
+using System.Text;
+#endif
+
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #9 review: a doc comment on the first type stays on the type, not above the new using (CS1587).
+    [Fact]
+    public Task CodeFixKeepsDocCommentOnFirstType() =>
+        VerifyCodeFixAsync(
+            @"// Copyright (c) Example. All rights reserved.
+/// <summary>Sample.</summary>
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> result)
+        => result.Match(
+            Left: left => [|LanguageExt.Prelude.Left<string, int>(left)|],
+            Right: value => LanguageExt.Prelude.Right<string, int>(value));
+}",
+            @"// Copyright (c) Example. All rights reserved.
+using Microsoft.Extensions.Logging;
+
+/// <summary>Sample.</summary>
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return LanguageExt.Prelude.Left<string, int>(left);
+            },
+            Right: value => LanguageExt.Prelude.Right<string, int>(value));
+}");
 }
