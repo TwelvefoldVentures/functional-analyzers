@@ -1203,4 +1203,51 @@ public readonly struct TaskForwardingAwaiter : INotifyCompletion
 
     public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
 }");
+
+    // PR #12 review (P1): only the awaiter's own task has finished. Blocking on any other task in its GetResult is
+    // reported.
+    [Fact]
+    public Task ReportsUnrelatedTaskInsideACustomAwaitersGetResult() =>
+        VerifyDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public readonly struct LoadingAwaiter : INotifyCompletion
+{
+    private readonly Task<Option<int>> _task;
+    private readonly Func<Task<Option<int>>> _fallback;
+
+    public LoadingAwaiter(Task<Option<int>> task, Func<Task<Option<int>>> fallback)
+    {
+        _task = task;
+        _fallback = fallback;
+    }
+
+    public bool IsCompleted => _task.IsCompleted;
+
+    public Option<int> GetResult() =>
+        _task.GetAwaiter().GetResult().IsSome ? _task.GetAwaiter().GetResult() : _fallback()[|.GetAwaiter().GetResult()|];
+
+    public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
+}");
+
+    // PR #12 review: the same reasoning covers .Result and .Wait() on the awaiter's own task.
+    [Fact]
+    public Task DoesNotReportResultOnTheAwaitersOwnTask() =>
+        VerifyNoDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public sealed class ResultAwaiter : INotifyCompletion
+{
+    private readonly Task<Option<int>> _task;
+
+    public ResultAwaiter(Task<Option<int>> task) => _task = task;
+
+    private Task<Option<int>> Task => _task;
+
+    public bool IsCompleted => _task.IsCompleted;
+
+    public Option<int> GetResult()
+    {
+        this.Task.Wait();
+        return _task.Result;
+    }
+
+    public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
+}");
 }
