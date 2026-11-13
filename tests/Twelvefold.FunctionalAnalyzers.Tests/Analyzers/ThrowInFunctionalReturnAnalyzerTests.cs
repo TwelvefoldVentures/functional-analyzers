@@ -253,4 +253,107 @@ public class Sample
         }
     }
 }");
+
+    // A throw expression outside return position can't become a failure value: the surrounding
+    // expression expects the plain type (CS0019 for ??).
+    [Fact]
+    public Task NoCodeFixForThrowExpressionInCoalesceAssignment() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(string s)
+    {
+        var text = s ?? [|throw new ArgumentNullException(nameof(s))|];
+        return Right<Error, int>(text.Length);
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixForThrowExpressionInArgument() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return Right<Error, int>(ok ? 1 : [|throw new InvalidOperationException()|]);
+    }
+}");
+
+    [Fact]
+    public Task CodeFixConvertsThrowInConditionalReturn() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return ok ? Right<Error, int>(1) : [|throw new InvalidOperationException()|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(bool ok)
+    {
+        return ok ? Right<Error, int>(1) : Left<Error, int>(Error.New(new InvalidOperationException()));
+    }
+}");
+
+    // ValueTask.FromResult only exists on .NET 5+; the constructor works on every target.
+    [Fact]
+    public Task CodeFixWrapsValueTaskWithConstructor() =>
+        VerifyCodeFixAsync(
+            MethodReturning("ValueTask<Fin<int>>"),
+            Usings + @"
+public class Sample
+{
+    public ValueTask<Fin<int>> Run()
+    {
+        return new ValueTask<Fin<int>>(Error.New(new InvalidOperationException()));
+    }
+}");
+
+    // int and Error have no common type, so a bare Error.New in a ?: branch needs C# 9 target typing.
+    // The cast makes the branch a Fin on every language version and both LanguageExt versions.
+    [Fact]
+    public Task CodeFixCastsFinFailureInConditionalBranch() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Fin<int> Run(bool ok)
+    {
+        return ok ? 1 : [|throw new InvalidOperationException()|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Fin<int> Run(bool ok)
+    {
+        return ok ? 1 : (Fin<int>)Error.New(new InvalidOperationException());
+    }
+}");
+
+    [Fact]
+    public Task CodeFixConvertsThrowInSwitchExpressionArm() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int n) => n switch
+    {
+        1 => Right<Error, int>(1),
+        _ => [|throw new InvalidOperationException()|],
+    };
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int n) => n switch
+    {
+        1 => Right<Error, int>(1),
+        _ => Left<Error, int>(Error.New(new InvalidOperationException())),
+    };
+}");
 }

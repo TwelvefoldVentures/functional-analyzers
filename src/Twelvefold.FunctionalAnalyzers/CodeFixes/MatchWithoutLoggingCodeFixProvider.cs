@@ -119,12 +119,20 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Finds an ILogger usable from the lambda: locals and parameters first, then fields and properties.
-    /// Instance members are skipped when the code is in a static context.
+    /// Instance members are skipped when the code is in a static context. Inside a static lambda or static
+    /// local function, locals and parameters declared outside it can't be captured, so they are skipped too.
     /// </summary>
     private static ISymbol? FindLogger(SemanticModel semanticModel, LambdaExpressionSyntax lambda)
     {
         var position = lambda.SpanStart;
-        var isStaticContext = IsStaticContext(semanticModel.GetEnclosingSymbol(position));
+        var staticBoundary = lambda.AncestorsAndSelf().FirstOrDefault(IsStaticFunction);
+        var enclosingSymbol = semanticModel.GetEnclosingSymbol(position);
+        var isStaticContext = staticBoundary is not null || IsStaticContext(enclosingSymbol);
+        var inStruct = enclosingSymbol?.ContainingType?.IsValueType ?? false;
+
+        // A field or property initializer can't use instance members (CS0236), though primary constructor
+        // parameters are allowed there, so this only applies to fields and properties.
+        var inInitializer = OutermostMember(enclosingSymbol) is IFieldSymbol or IPropertySymbol;
 
         ISymbol? best = null;
         var bestRank = int.MaxValue;
@@ -144,6 +152,41 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 continue;
             }
 
+            if (rank == 0 && staticBoundary is not null && !IsDeclaredWithin(symbol, staticBoundary))
+            {
+                continue;
+            }
+
+            // A primary constructor parameter is in scope across the type body, but a static member can't use it.
+            if (isStaticContext && symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } })
+            {
+                continue;
+            }
+
+            if (inInitializer && rank > 0 && !symbol.IsStatic)
+            {
+                continue;
+            }
+
+            // A lambda can't capture an in, ref or out parameter, or a ref local (CS1628, CS8175).
+            if (symbol is IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None })
+            {
+                continue;
+            }
+
+            // Lookup returns every local in the block, including ones declared after (or around) the lambda (CS0841).
+            if (symbol is ILocalSymbol && !IsDeclaredBefore(symbol, lambda))
+            {
+                continue;
+            }
+
+            // A lambda in a struct can't reach instance members (CS1673) or primary constructor parameters (CS9111).
+            if (inStruct && (rank > 0 ? !symbol.IsStatic
+                    : symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } }))
+            {
+                continue;
+            }
+
             if (rank < bestRank)
             {
                 best = symbol;
@@ -152,6 +195,32 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
 
         return best;
+    }
+
+    private static bool IsStaticFunction(SyntaxNode node) => node switch
+    {
+        AnonymousFunctionExpressionSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
+        LocalFunctionStatementSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
+        _ => false,
+    };
+
+    private static bool IsDeclaredBefore(ISymbol symbol, SyntaxNode node) =>
+        symbol.DeclaringSyntaxReferences.Any(reference =>
+            reference.SyntaxTree == node.SyntaxTree && reference.Span.End <= node.SpanStart);
+
+    private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode boundary) =>
+        symbol.DeclaringSyntaxReferences.Any(reference =>
+            reference.SyntaxTree == boundary.SyntaxTree && boundary.Span.Contains(reference.Span));
+
+    /// <summary>The member a position belongs to, walking out of lambdas and local functions.</summary>
+    private static ISymbol? OutermostMember(ISymbol? symbol)
+    {
+        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } nested)
+        {
+            symbol = nested.ContainingSymbol;
+        }
+
+        return symbol;
     }
 
     private static bool IsStaticContext(ISymbol? symbol)

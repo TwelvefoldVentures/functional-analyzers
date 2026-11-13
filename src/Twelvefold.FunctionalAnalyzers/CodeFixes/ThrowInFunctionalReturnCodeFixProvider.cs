@@ -18,7 +18,8 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <item><c>Fin&lt;A&gt;</c>: <c>Error.New(exception)</c> (implicit conversion).</item>
 /// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so).</item>
 /// </list>
-/// Any other shape (a custom error type, a rethrow, other LanguageExt types) gets no fix; the diagnostic still reports.
+/// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
+/// LanguageExt types) gets no fix; the diagnostic still reports.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(ThrowInFunctionalReturnCodeFixProvider))]
@@ -48,6 +49,12 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             return; // a bare rethrow has no exception value to convert
         }
 
+        var isBranch = false;
+        if (throwExpression is not null && !IsReturnedValue(throwExpression, out isBranch))
+        {
+            return; // e.g. "s ?? throw …" in an assignment: the surrounding expression expects the plain type
+        }
+
         var position = exceptionExpression.SpanStart;
         var enclosing = semanticModel.GetEnclosingSymbol(position, context.CancellationToken);
         var returnType = FunctionalTypeInspector.GetEnclosingReturnType(semanticModel, position, context.CancellationToken);
@@ -69,7 +76,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         var names = new NameWriter(semanticModel, position);
         var exception = exceptionExpression.WithoutTrivia().ToString();
         var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
-        var failure = CreateFailure(valueType, exception, exceptionType, names, out var title);
+        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, out var title);
         if (failure is null)
         {
             return;
@@ -77,10 +84,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
         if (wrapper is not null)
         {
-            var taskType = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
-                ? "System.Threading.Tasks.ValueTask"
-                : "System.Threading.Tasks.Task";
-            failure = $"{names.Type(taskType)}.FromResult<{names.Type(valueType)}>({failure})";
+            // ValueTask.FromResult only exists on .NET 5+, so ValueTask uses its constructor, which works everywhere.
+            failure = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
+                ? $"new {names.Type(wrapper)}({failure})"
+                : $"{names.Type("System.Threading.Tasks.Task")}.FromResult<{names.Type(valueType)}>({failure})";
         }
 
         var replacement = SyntaxFactory.ParseExpression(failure);
@@ -91,6 +98,42 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
                 createChangedDocument: _ => Task.FromResult(Replace(context.Document, root, throwStatement, throwExpression, replacement)),
                 equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider)),
             context.Diagnostics);
+    }
+
+    /// <summary>
+    /// True when the throw expression is the value the member returns: an expression body, a return operand,
+    /// or a branch of a conditional or switch expression in one of those (through parentheses).
+    /// <paramref name="isBranch"/> says it sits in a ?: or switch branch, where the failure must have the
+    /// functional type itself rather than rely on target typing.
+    /// </summary>
+    private static bool IsReturnedValue(ThrowExpressionSyntax throwExpression, out bool isBranch)
+    {
+        isBranch = false;
+        SyntaxNode current = throwExpression;
+        while (true)
+        {
+            switch (current.Parent)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized;
+                    continue;
+                case ConditionalExpressionSyntax conditional when conditional.WhenTrue == current || conditional.WhenFalse == current:
+                    isBranch = true;
+                    current = conditional;
+                    continue;
+                case SwitchExpressionArmSyntax arm when arm.Expression == current && arm.Parent is SwitchExpressionSyntax switchExpression:
+                    isBranch = true;
+                    current = switchExpression;
+                    continue;
+                case ArrowExpressionClauseSyntax:
+                case ReturnStatementSyntax:
+                    return true;
+                case LambdaExpressionSyntax lambda:
+                    return lambda.Body == current;
+                default:
+                    return false;
+            }
+        }
     }
 
     private static Document Replace(
@@ -116,6 +159,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         string exception,
         ITypeSymbol? exceptionType,
         NameWriter names,
+        bool isBranch,
         out string title)
     {
         title = "Return a failure instead of throwing";
@@ -149,7 +193,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (FunctionalTypeInspector.IsFin(valueType))
         {
             title = "Return a Fin failure instead of throwing";
-            return $"{names.Type(errorType)}.New({exception})";
+            var error = $"{names.Type(errorType)}.New({exception})";
+
+            // In a ?: or switch branch, a bare Error only converts to Fin through C# 9 target typing.
+            return isBranch ? $"({names.Type(valueType)}){error}" : error;
         }
 
         if (FunctionalTypeInspector.IsOption(valueType))
