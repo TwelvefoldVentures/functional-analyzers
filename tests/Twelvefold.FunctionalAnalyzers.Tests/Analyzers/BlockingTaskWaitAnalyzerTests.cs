@@ -615,4 +615,56 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // A foreach over a type whose GetEnumerator returns a ref struct keeps that hidden enumerator alive (CS4007).
+    [Fact]
+    public async Task NoCodeFixInsideForeachWithRefStructEnumerator()
+    {
+        const string source = Usings + @"
+public class Items
+{
+    public Enumerator GetEnumerator() => default;
+
+    public ref struct Enumerator
+    {
+        public int Current => 0;
+
+        public bool MoveNext() => false;
+    }
+}
+
+public class Sample
+{
+    public async Task RunAsync(Items items, Task<Option<int>> input)
+    {
+        foreach (var item in items)
+        {
+            var value = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+            System.Console.WriteLine(item);
+        }
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0219").ConfigureAwait(true);
+    }
+
+    // Top-level statements have no enclosing method, so the guard scans the whole file. The test project compiles
+    // as a library, which reports CS8805 for top-level statements; the code still binds as an async Main.
+    [Fact]
+    public async Task NoCodeFixInTopLevelStatementsWithSpan()
+    {
+        const string source = @"using System;
+" + Usings + @"
+await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+Span<int> span = stackalloc int[1];
+var result = [|input.Result|];
+span[0] = 1;
+Console.WriteLine(result);
+";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS8805").ConfigureAwait(true);
+    }
 }

@@ -99,7 +99,8 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// True when the function around <paramref name="node"/> holds anything by reference: a ref struct (Span and
-    /// the like), a <c>ref</c> or <c>ref readonly</c> local, or a call, property or indexer that returns by ref.
+    /// the like, including a foreach enumerator the compiler creates), a <c>ref</c> or <c>ref readonly</c> local,
+    /// or a call, property or indexer that returns by ref. Top-level statements count as one function.
     /// None of these can be kept across an await (CS4007, CS9217, CS8178), and the compiler only reports that
     /// while emitting, which <see cref="CompileCheck"/> can't see. Rather than work out what is live across the
     /// new await, the fix stays out of any function that uses one.
@@ -110,10 +111,22 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             is AnonymousFunctionExpressionSyntax
             or LocalFunctionStatementSyntax
             or BaseMethodDeclarationSyntax
-            or AccessorDeclarationSyntax);
+            or AccessorDeclarationSyntax
+            or CompilationUnitSyntax); // top-level statements: scan the whole file
 
-        return function is not null && function.DescendantNodes().OfType<ExpressionSyntax>().Any(expression =>
+        return function is not null && function.DescendantNodes().Any(descendant =>
         {
+            if (descendant is CommonForEachStatementSyntax forEach)
+            {
+                // foreach over a type whose GetEnumerator returns a ref struct keeps that enumerator alive.
+                return semanticModel.GetForEachStatementInfo(forEach).GetEnumeratorMethod?.ReturnType.IsRefLikeType == true;
+            }
+
+            if (descendant is not ExpressionSyntax expression)
+            {
+                return false;
+            }
+
             if (expression is RefTypeSyntax)
             {
                 return true; // ref var x = ref …, ref readonly var x = …, foreach (ref var x in …)
