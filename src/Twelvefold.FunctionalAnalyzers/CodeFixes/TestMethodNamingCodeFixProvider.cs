@@ -44,10 +44,19 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
         var oldName = methodDeclaration.Identifier.Text;
         var newName = ConvertToPascalCase(oldName);
 
+        // Renamer returns a solution even when the new name clashes (for example with an existing AddsItem test,
+        // CS0111), so the result goes through the compiler before the fix is offered.
+        var renamed = await RenameMethodAsync(context.Document, methodDeclaration, newName, context.CancellationToken).ConfigureAwait(false);
+        if (renamed == context.Document.Project.Solution
+            || await CompileCheck.AddsErrorsAsync(context.Document.Project.Solution, renamed, context.CancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: $"Rename to '{newName}'",
-                createChangedSolution: cancellationToken => RenameMethodAsync(context.Document, methodDeclaration, newName, cancellationToken),
+                createChangedSolution: _ => Task.FromResult(renamed),
                 equivalenceKey: nameof(TestMethodNamingCodeFixProvider)),
             diagnostic);
     }

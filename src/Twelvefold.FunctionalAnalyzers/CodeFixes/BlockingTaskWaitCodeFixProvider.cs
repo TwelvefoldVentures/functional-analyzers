@@ -69,7 +69,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         var changed = context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression.WithTriviaFrom(blockingCall)));
 
         // C# forbids await in a lock body, a catch filter, an unsafe context and later query clauses, among others.
-        if (await CompileCheck.For(context.Document).AddsErrorsAsync(changed, context.CancellationToken).ConfigureAwait(false))
+        if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
         {
             return;
         }

@@ -86,4 +86,18 @@ public class SampleTests
     [Xunit.Fact]
     public void ParseEmptyInputReturnsNone() { }
 }");
+
+    // Renaming Adds_Item to AddsItem when AddsItem already exists would declare it twice (CS0111).
+    [Fact]
+    public Task NoCodeFixWhenNewNameIsTaken() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyNoFixAsync(FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void [|Adds_Item|]() { }
+
+    [Xunit.Fact]
+    public void AddsItem() { }
+}");
 }

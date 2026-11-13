@@ -1,45 +1,80 @@
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
 
 /// <summary>
 /// Checks a code fix's result with the compiler before the fix is offered. C# has many rules about where
-/// await is legal and what a lambda can capture, and copying them by hand into each fix kept missing cases.
+/// await is legal, what a lambda can capture and which names clash, and copying them by hand into each fix
+/// kept missing cases.
 /// <para>
-/// This sees the errors the semantic model reports: syntax, binding and flow analysis. It doesn't see errors
-/// the compiler only reports while lowering during emit, such as CS4007 (a ref struct live across an await).
-/// A fix that can cause one of those still needs its own check.
+/// This sees the errors the semantic model reports: syntax, declaration, binding and flow analysis. It doesn't
+/// see errors the compiler only reports while lowering during emit, such as CS4007 (a ref struct live across an
+/// await). A fix that can cause one of those still needs its own check.
 /// </para>
 /// </summary>
-internal sealed class CompileCheck
+internal static class CompileCheck
 {
-    private readonly Document _original;
-    private Dictionary<string, int>? _before;
-
-    private CompileCheck(Document original) => _original = original;
-
-    /// <summary>A check against <paramref name="original"/>. Its errors are counted once, on first use.</summary>
-    public static CompileCheck For(Document original) => new(original);
+    // Fix All calls RegisterCodeFixesAsync once per diagnostic on the same document, so count its errors once.
+    private static readonly ConditionalWeakTable<Document, Dictionary<string, int>> Baselines = new();
 
     /// <summary>
-    /// True when <paramref name="changed"/> has an error that the original document doesn't. Errors are compared
-    /// as counts per diagnostic ID across the document, so errors the code already had don't block a fix. An edit
-    /// that removes one error and adds another with the same ID passes; that trade doesn't happen in these fixes.
+    /// True when <paramref name="changed"/> has an error that <paramref name="original"/> doesn't. Errors are
+    /// compared as counts per diagnostic ID across the document, so errors the code already had don't block a fix.
+    /// An edit that removes one error and adds another with the same ID passes; these fixes don't make that trade.
     /// </summary>
-    public async Task<bool> AddsErrorsAsync(Document changed, CancellationToken cancellationToken)
+    public static async Task<bool> AddsErrorsAsync(Document original, Document changed, CancellationToken cancellationToken)
     {
-        _before ??= await CountErrorsAsync(_original, cancellationToken).ConfigureAwait(false);
+        var before = await BaselineAsync(original, cancellationToken).ConfigureAwait(false);
         var after = await CountErrorsAsync(changed, cancellationToken).ConfigureAwait(false);
 
         foreach (var pair in after)
         {
-            if (!_before.TryGetValue(pair.Key, out var count) || pair.Value > count)
+            if (!before.TryGetValue(pair.Key, out var count) || pair.Value > count)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>The same check for a fix that changes a solution (a rename), over every document it changed or added.</summary>
+    public static async Task<bool> AddsErrorsAsync(Solution original, Solution changed, CancellationToken cancellationToken)
+    {
+        foreach (var projectChanges in changed.GetChanges(original).GetProjectChanges())
+        {
+            foreach (var documentId in projectChanges.GetChangedDocuments().Concat(projectChanges.GetAddedDocuments()))
+            {
+                var after = changed.GetDocument(documentId);
+                if (after is null)
+                {
+                    continue;
+                }
+
+                var before = original.GetDocument(documentId);
+                var addsErrors = before is null
+                    ? (await CountErrorsAsync(after, cancellationToken).ConfigureAwait(false)).Count > 0
+                    : await AddsErrorsAsync(before, after, cancellationToken).ConfigureAwait(false);
+                if (addsErrors)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<Dictionary<string, int>> BaselineAsync(Document document, CancellationToken cancellationToken)
+    {
+        if (Baselines.TryGetValue(document, out var cached))
+        {
+            return cached;
+        }
+
+        var counts = await CountErrorsAsync(document, cancellationToken).ConfigureAwait(false);
+        return Baselines.GetValue(document, _ => counts);
     }
 
     private static async Task<Dictionary<string, int>> CountErrorsAsync(Document document, CancellationToken cancellationToken)
