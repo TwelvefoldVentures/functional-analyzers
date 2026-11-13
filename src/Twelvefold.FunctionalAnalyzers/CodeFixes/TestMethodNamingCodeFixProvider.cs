@@ -44,12 +44,43 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
         var oldName = methodDeclaration.Identifier.Text;
         var newName = ConvertToPascalCase(oldName);
 
+        // Renamer returns a solution even when the new name clashes (for example with an existing AddsItem test,
+        // CS0111), so the result goes through the compiler before the fix is offered. A clash is reported in one of
+        // the type's own files, which for a partial type may be a file the rename didn't touch.
+        var renamed = await RenameMethodAsync(context.Document, methodDeclaration, newName, context.CancellationToken).ConfigureAwait(false);
+        var solution = context.Document.Project.Solution;
+        if (renamed == solution
+            || await CompileCheck.AddsErrorsAsync(solution, renamed, await TypeDocumentsAsync(context.Document, methodDeclaration, context.CancellationToken).ConfigureAwait(false), context.CancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: $"Rename to '{newName}'",
-                createChangedSolution: cancellationToken => RenameMethodAsync(context.Document, methodDeclaration, newName, cancellationToken),
+                createChangedSolution: _ => Task.FromResult(renamed),
                 equivalenceKey: nameof(TestMethodNamingCodeFixProvider)),
             diagnostic);
+    }
+
+    /// <summary>Every document that declares part of the type the method belongs to.</summary>
+    private static async Task<IEnumerable<DocumentId>> TypeDocumentsAsync(
+        Document document,
+        MethodDeclarationSyntax methodDeclaration,
+        CancellationToken cancellationToken)
+    {
+        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        var type = semanticModel?.GetDeclaredSymbol(methodDeclaration, cancellationToken)?.ContainingType;
+        if (type is null)
+        {
+            return Array.Empty<DocumentId>();
+        }
+
+        var solution = document.Project.Solution;
+        return type.DeclaringSyntaxReferences
+            .Select(reference => solution.GetDocumentId(reference.SyntaxTree))
+            .OfType<DocumentId>()
+            .ToList();
     }
 
     private static async Task<Solution> RenameMethodAsync(

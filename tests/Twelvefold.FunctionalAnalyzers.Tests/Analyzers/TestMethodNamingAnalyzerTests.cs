@@ -86,4 +86,36 @@ public class SampleTests
     [Xunit.Fact]
     public void ParseEmptyInputReturnsNone() { }
 }");
+
+    // Renaming Adds_Item to AddsItem when AddsItem already exists would declare it twice (CS0111).
+    [Fact]
+    public Task NoCodeFixWhenNewNameIsTaken() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyNoFixAsync(FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void [|Adds_Item|]() { }
+
+    [Xunit.Fact]
+    public void AddsItem() { }
+}");
+
+    // In a partial class the clash is reported on the later declaration, here in the file the rename doesn't touch.
+    [Fact]
+    public Task NoCodeFixWhenNewNameIsTakenInAnotherPartialFile() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyNoFixWithOtherDocumentsAsync(
+                FrameworkStubs + @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void [|Adds_Item|]() { }
+}",
+                @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+}");
 }

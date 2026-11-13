@@ -21,6 +21,7 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
 /// LanguageExt types) gets no fix; the diagnostic still reports.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
+/// The fix is only offered when the edited document compiles (see <see cref="CompileCheck"/>).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(ThrowInFunctionalReturnCodeFixProvider))]
 [Shared]
@@ -91,11 +92,16 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         }
 
         var replacement = SyntaxFactory.ParseExpression(failure);
+        var changed = Replace(context.Document, root, throwStatement, throwExpression, replacement);
+        if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
 
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: title,
-                createChangedDocument: _ => Task.FromResult(Replace(context.Document, root, throwStatement, throwExpression, replacement)),
+                createChangedDocument: _ => Task.FromResult(changed),
                 equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider)),
             context.Diagnostics);
     }

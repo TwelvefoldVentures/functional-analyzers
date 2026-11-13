@@ -445,4 +445,285 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, null, "CS1998", "CS0227", "CS4004", "CS8321", "CS0168", "CS0219").ConfigureAwait(true);
     }
+
+    [Fact]
+    public async Task CodeFixAwaitsConfigureAwaitGetAwaiterGetResult()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        return await input.ConfigureAwait(false);
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task ReportsConfigureAwaitGetAwaiterGetResultOnValueTask()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public Option<int> Run(ValueTask<Option<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyDiagnosticAsync(source).ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task DoesNotReportConfigureAwaitGetAwaiterGetResultOnPlainTask()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public int Run(Task<int> input)
+    {
+        return input.ConfigureAwait(false).GetAwaiter().GetResult();
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoDiagnosticAsync(source).ConfigureAwait(true);
+    }
+
+    // C# 13 allows ref struct locals in async methods, but not live across an await (CS4007). The compiler
+    // reports that while lowering, which the semantic model doesn't run, so the fix has to rule it out itself.
+    [Fact]
+    public async Task NoCodeFixWhenRefStructIsLiveAcrossTheAwait()
+    {
+        const string source = @"using System;
+" + Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        Span<int> span = stackalloc int[1];
+        var result = [|input.Result|];
+        span[0] = 1;
+        return result;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task CodeFixAwaitsConfigureAwaitOnValueTaskWithParentheses()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(ValueTask<Option<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|].IsSome;
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(ValueTask<Option<int>> input)
+    {
+        return (await input.ConfigureAwait(false)).IsSome;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    // A ref local or a ref return can't be kept across an await either (CS9217, CS8178), and like CS4007 the
+    // compiler only reports it while emitting.
+    [Theory]
+    [InlineData("ref var slot = ref _items[0]; slot = [|input.Result|]; System.Console.WriteLine(slot);")]
+    [InlineData("ref readonly var first = ref _items[0]; var value = [|input.Result|]; System.Console.WriteLine(first);")]
+    [InlineData("Slot() = [|input.Result|];")]
+    [InlineData("this[0] = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];")]
+    [InlineData("Store(ref Slot(), [|input.Result|]);")]
+    public async Task NoCodeFixWhenReferenceIsHeldAcrossTheAwait(string statement)
+    {
+        var source = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+    private Option<int> _slot;
+
+    private ref Option<int> Slot() => ref _slot;
+
+    private ref Option<int> this[int index] => ref _items[index];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        " + statement + @"
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0219").ConfigureAwait(true);
+    }
+
+    // A ref argument to an array element or field is fine across an await, so the fix is still offered.
+    [Fact]
+    public async Task CodeFixStillOfferedForRefArgumentToArrayElement()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        Store(ref _items[0], [|input.Result|]);
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        Store(ref _items[0], await input);
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    // A foreach over a type whose GetEnumerator returns a ref struct keeps that hidden enumerator alive (CS4007).
+    [Fact]
+    public async Task NoCodeFixInsideForeachWithRefStructEnumerator()
+    {
+        const string source = Usings + @"
+public class Items
+{
+    public Enumerator GetEnumerator() => default;
+
+    public ref struct Enumerator
+    {
+        public int Current => 0;
+
+        public bool MoveNext() => false;
+    }
+}
+
+public class Sample
+{
+    public async Task RunAsync(Items items, Task<Option<int>> input)
+    {
+        foreach (var item in items)
+        {
+            var value = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+            System.Console.WriteLine(item);
+        }
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0219").ConfigureAwait(true);
+    }
+
+    // Top-level statements have no enclosing method, so the guard scans the whole file. The test project compiles
+    // as a library, which reports CS8805 for top-level statements; the code still binds as an async Main.
+    [Fact]
+    public async Task NoCodeFixInTopLevelStatementsWithSpan()
+    {
+        const string source = @"using System;
+" + Usings + @"
+await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+Span<int> span = stackalloc int[1];
+var result = [|input.Result|];
+span[0] = 1;
+Console.WriteLine(result);
+";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS8805").ConfigureAwait(true);
+    }
+
+    // A ref struct inside a nested lambda is never live across the await, so the fix is still offered. The
+    // StringBuilder.Append($"…") call checks that an interpolated-string handler doesn't turn the fix off either.
+    [Fact]
+    public async Task CodeFixStillOfferedWithHandlerAndNestedSpan()
+    {
+        const string source = @"using System;
+using System.Text;
+" + Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        builder.Append($""count: {builder.Length}"");
+        Func<int> length = () => ""abc"".AsSpan().Length;
+        return [|input.Result|].IsSome ? length() : 0;
+    }
+}";
+
+        const string fixedSource = @"using System;
+using System.Text;
+" + Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        builder.Append($""count: {builder.Length}"");
+        Func<int> length = () => ""abc"".AsSpan().Length;
+        return (await input).IsSome ? length() : 0;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    // With an await in a hole, the compiler doesn't use the interpolated-string handler (checked with a real
+    // build: no CS4007), so a blocking call inside a hole still gets the fix, for handler and string targets.
+    [Theory]
+    [InlineData("builder.Append($\"value: {0}\");")]
+    [InlineData("string text = $\"value: {0}\"; builder.Append(text);")]
+    public async Task CodeFixOfferedInsideInterpolationHole(string statement)
+    {
+        var template = "using System.Text;\n" + Usings + @"
+public class Sample
+{
+    public async Task RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        STATEMENT
+    }
+}";
+
+        ArgumentNullException.ThrowIfNull(statement);
+        var source = template.Replace("STATEMENT", statement.Replace("{0}", "{[|input.Result|]}", StringComparison.Ordinal), StringComparison.Ordinal);
+        var fixedSource = template.Replace("STATEMENT", statement.Replace("{0}", "{await input}", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

@@ -43,7 +43,8 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// Returns where to report when <paramref name="memberAccess"/> blocks on a Task or ValueTask whose result
-    /// is a LanguageExt type: <c>.Result</c>, <c>.Wait()</c> or <c>.GetAwaiter().GetResult()</c>.
+    /// is a LanguageExt type: <c>.Result</c>, <c>.Wait()</c> or <c>.GetAwaiter().GetResult()</c>, including
+    /// <c>.ConfigureAwait(…).GetAwaiter().GetResult()</c>.
     /// Plain tasks are left to general-purpose analyzers such as VSTHRD002.
     /// </summary>
     private static Location? GetBlockingCallLocation(
@@ -68,7 +69,8 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
                                   {
                                       Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter,
                                   }
-                                  && IsTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken):
+                                  && (IsTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken)
+                                      || IsConfiguredTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken)):
                 return getResult.GetLocation();
 
             default:
@@ -79,4 +81,16 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
     private static bool IsTaskOfLanguageExtType(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         FunctionalTypeInspector.TryUnwrapTaskLike(semanticModel.GetTypeInfo(expression, cancellationToken).Type, out _, out var resultType)
         && FunctionalTypeInspector.IsAnyLanguageExtType(resultType);
+
+    /// <summary>
+    /// True for <c>task.ConfigureAwait(…)</c> on a task of a LanguageExt type: a ConfiguredTaskAwaitable or
+    /// ConfiguredValueTaskAwaitable whose result is a LanguageExt type.
+    /// </summary>
+    private static bool IsConfiguredTaskOfLanguageExtType(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        semanticModel.GetTypeInfo(expression, cancellationToken).Type is INamedTypeSymbol
+        {
+            MetadataName: "ConfiguredTaskAwaitable`1" or "ConfiguredValueTaskAwaitable`1",
+            ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } },
+        } configured
+        && FunctionalTypeInspector.IsAnyLanguageExtType(configured.TypeArguments[0]);
 }

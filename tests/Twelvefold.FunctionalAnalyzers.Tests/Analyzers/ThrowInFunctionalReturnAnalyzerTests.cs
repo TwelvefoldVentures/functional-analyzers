@@ -356,4 +356,29 @@ public class Sample
         _ => Left<Error, int>(Error.New(new InvalidOperationException())),
     };
 }");
+
+    // A throw that is a lambda's whole body is the lambda's returned value.
+    [Fact]
+    public Task CodeFixReplacesThrowAsFinLambdaBody() =>
+        VerifyCodeFixAsync(Usings + @"
+public class Sample
+{
+    public Func<Fin<int>> Make() => () => [|throw new InvalidOperationException()|];
+}", Usings + @"
+public class Sample
+{
+    public Func<Fin<int>> Make() => () => Error.New(new InvalidOperationException());
+}");
+
+    [Fact]
+    public Task CodeFixReplacesThrowAsEitherLambdaBody() =>
+        VerifyCodeFixAsync(Usings + @"
+public class Sample
+{
+    public Func<Either<Error, int>> Make() => () => [|throw new InvalidOperationException()|];
+}", Usings + @"
+public class Sample
+{
+    public Func<Either<Error, int>> Make() => () => Left<Error, int>(Error.New(new InvalidOperationException()));
+}");
 }

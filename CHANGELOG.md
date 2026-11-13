@@ -11,7 +11,10 @@ First public release.
 ### Added
 - **TFP001**: avoid `throw` inside members that return a LanguageExt type, with a code fix for `Either`, `Fin` and `Option`.
 - **TFP002**: log before returning `Left` from `Match`, with a code fix that uses an `ILogger` in scope.
-- **TFP003**: avoid `.Result`, `.Wait()` and `.GetAwaiter().GetResult()` on tasks of LanguageExt types, with an `await` code fix inside `async` members.
+- **TFP003**: avoid `.Result`, `.Wait()` and `.GetAwaiter().GetResult()` (including after `ConfigureAwait(…)`) on tasks of LanguageExt types, with an `await` code fix inside `async` members.
+- The code fixes check their result with the compiler and aren't offered when the edit would add a compile error.
+- **TFP003** fix: not offered in a function that uses a ref struct (such as `Span<T>` or `.AsSpan()`), a `ref` local or a member that returns by `ref`, since the compiler only reports those across an `await` when it builds.
+- **TFT001** fix: not offered when the new name is already taken in the type. Fix All can still give two methods the same name (`Adds_item` and `Adds_Item` both become `AddsItem`); the build then reports CS0111 and one of them needs renaming by hand.
 - **TFT001**: PascalCase test method names without underscores, for xUnit, NUnit and MSTest. Off by default.
 - Support for LanguageExt v4 (4.4.x) and v5 (5.0 beta) from one package.
 
