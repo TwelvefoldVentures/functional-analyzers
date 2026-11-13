@@ -702,4 +702,28 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // With an await in a hole, the compiler doesn't use the interpolated-string handler (checked with a real
+    // build: no CS4007), so a blocking call inside a hole still gets the fix, for handler and string targets.
+    [Theory]
+    [InlineData("builder.Append($\"value: {0}\");")]
+    [InlineData("string text = $\"value: {0}\"; builder.Append(text);")]
+    public async Task CodeFixOfferedInsideInterpolationHole(string statement)
+    {
+        var template = "using System.Text;\n" + Usings + @"
+public class Sample
+{
+    public async Task RunAsync(Task<Option<int>> input, StringBuilder builder)
+    {
+        STATEMENT
+    }
+}";
+
+        ArgumentNullException.ThrowIfNull(statement);
+        var source = template.Replace("STATEMENT", statement.Replace("{0}", "{[|input.Result|]}", StringComparison.Ordinal), StringComparison.Ordinal);
+        var fixedSource = template.Replace("STATEMENT", statement.Replace("{0}", "{await input}", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }
