@@ -24,7 +24,7 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// at the await and nothing can wait for the rest;</item>
 /// <item>a catch in the same function that looks at <c>AggregateException</c> (which <c>.Result</c> and
 /// <c>.Wait()</c> throw and <c>await</c> doesn't);</item>
-/// <item>a member that takes a lock that must be released on the thread that took it, or that uses a
+/// <item>a member that takes or releases a lock that belongs to the thread that took it, or that uses a
 /// <c>[ThreadStatic]</c> field or <c>ThreadLocal&lt;T&gt;.Value</c> (the code after an await can run on another
 /// thread);</item>
 /// <item>a blocking call with a preprocessor directive inside it (see <see cref="Directives"/>).</item>
@@ -83,7 +83,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         }
 
         var memberNodes = MemberNodes(blockingCall);
-        if (TakesThreadAffineLock(memberNodes, semanticModel, context.CancellationToken))
+        if (UsesThreadAffineLock(memberNodes, semanticModel, context.CancellationToken))
         {
             return; // Monitor.Exit after the await can run on another thread and throw SynchronizationLockException
         }
@@ -269,50 +269,59 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// True when the member calls a lock API whose release must happen on the thread that took the lock:
-    /// Monitor, Mutex (WaitOne, also through a WaitHandle, WaitAll or WaitAny, and a Mutex created already owned),
-    /// ReaderWriterLock, ReaderWriterLockSlim, SpinLock and System.Threading.Lock. The compiler only
-    /// rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
+    /// True when the member takes or releases a lock that belongs to a thread: Monitor, Mutex (WaitOne, also
+    /// through a WaitHandle, WaitAll or WaitAny, a Mutex created already owned, ReleaseMutex), ReaderWriterLock,
+    /// ReaderWriterLockSlim, SpinLock and System.Threading.Lock. A release counts on its own: the lock may have
+    /// been taken by a caller or by a method this one calls, and it is held across the blocking call either way.
+    /// A lock method used as a method group counts too ("Action enter = rwLock.EnterWriteLock;"). The compiler
+    /// only rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
     /// </summary>
-    private static bool TakesThreadAffineLock(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+    private static bool UsesThreadAffineLock(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         memberNodes.Any(node => node switch
         {
-            InvocationExpressionSyntax invocation => TakesLock(invocation, semanticModel, cancellationToken),
-            BaseObjectCreationExpressionSyntax creation =>
-                semanticModel.GetOperation(creation, cancellationToken) is IObjectCreationOperation { Constructor: { } constructor, Arguments: var arguments }
+            InvocationExpressionSyntax =>
+                semanticModel.GetOperation(node, cancellationToken) is IInvocationOperation call
+                && IsLockMethod(call.TargetMethod, call.Instance?.Type, call.Arguments),
+            BaseObjectCreationExpressionSyntax =>
+                semanticModel.GetOperation(node, cancellationToken) is IObjectCreationOperation { Constructor: { } constructor, Arguments: var arguments }
                 && IsMutex(constructor.ContainingType)
                 && OwnsMutexFromTheStart(arguments),
+            MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or SimpleNameSyntax =>
+                semanticModel.GetOperation(node, cancellationToken) is IMethodReferenceOperation reference
+                && IsLockMethod(reference.Method, reference.Instance?.Type, arguments: default),
             _ => false,
         });
 
-    private static bool TakesLock(InvocationExpressionSyntax invocation, SemanticModel semanticModel, CancellationToken cancellationToken)
+    /// <param name="arguments">The call's arguments; default for a method group, which has none yet.</param>
+    private static bool IsLockMethod(IMethodSymbol method, ITypeSymbol? receiver, ImmutableArray<IArgumentOperation> arguments)
     {
-        if (semanticModel.GetOperation(invocation, cancellationToken) is not IInvocationOperation { TargetMethod: var method } operation)
-        {
-            return false;
-        }
-
         var name = method.Name;
         switch (method.ContainingType?.ToDisplayString())
         {
             case "System.Threading.Monitor":
             case "System.Threading.SpinLock":
-                return name is "Enter" or "TryEnter";
+                return name is "Enter" or "TryEnter" or "Exit";
             case "System.Threading.Lock":
-                return name is "Enter" or "TryEnter" or "EnterScope";
+                return name is "Enter" or "TryEnter" or "EnterScope" or "Exit";
             case "System.Threading.ReaderWriterLockSlim":
-                return name.StartsWith("Enter", StringComparison.Ordinal) || name.StartsWith("TryEnter", StringComparison.Ordinal);
+                return name.StartsWith("Enter", StringComparison.Ordinal)
+                    || name.StartsWith("TryEnter", StringComparison.Ordinal)
+                    || name.StartsWith("Exit", StringComparison.Ordinal);
             case "System.Threading.ReaderWriterLock":
-                return name.StartsWith("Acquire", StringComparison.Ordinal) || name is "UpgradeToWriterLock" or "RestoreLock";
+                return name.StartsWith("Acquire", StringComparison.Ordinal)
+                    || name.StartsWith("Release", StringComparison.Ordinal)
+                    || name is "UpgradeToWriterLock" or "DowngradeFromWriterLock" or "RestoreLock";
             case "System.Threading.WaitHandle":
                 // Only a Mutex is owned by a thread. WaitOne is declared on WaitHandle, so the receiver's static
                 // type decides: a Mutex, or a plain WaitHandle that may hold one. The operation's instance is the
                 // receiver however the call is written ("m.WaitOne()", "m?.WaitOne()", "m!.WaitOne()"). WaitAll,
                 // WaitAny and SignalAndWait can acquire a Mutex among their handles.
                 return name is "WaitAll" or "WaitAny" or "SignalAndWait"
-                    || (name == "WaitOne" && MayBeMutex(operation.Instance?.Type));
+                    || (name == "WaitOne" && MayBeMutex(receiver));
+            case "System.Threading.Mutex":
+                return name == "ReleaseMutex";
             case "System.Threading.MutexAcl":
-                return name == "Create" && OwnsMutexFromTheStart(operation.Arguments);
+                return name == "Create" && (arguments.IsDefault || OwnsMutexFromTheStart(arguments));
             default:
                 return false;
         }

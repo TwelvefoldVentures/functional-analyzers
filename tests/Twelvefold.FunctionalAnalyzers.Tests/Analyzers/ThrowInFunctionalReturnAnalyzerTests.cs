@@ -553,6 +553,73 @@ public class Sample
     public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
 }");
 
+    // D6 (BS2-CF-004): the None fix drops the exception, so it must be applied one at a time, with its title in
+    // view. It has no Fix All key; Left and Fin keep theirs.
+    [Fact]
+    public async Task ReturnNoneHasNoFixAllKey()
+    {
+        var actions = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.GetOfferedActionsAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+    public Fin<int> Count(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+    public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
+}").ConfigureAwait(true);
+
+        Assert.Equal(
+            new (string, string?)[]
+            {
+                ("Return Left instead of throwing", "ThrowInFunctionalReturnCodeFixProvider.Left"),
+                ("Return a Fin failure instead of throwing", "ThrowInFunctionalReturnCodeFixProvider.Fin"),
+                ("Return None instead of throwing (drops the exception)", null),
+            },
+            actions);
+    }
+
+    // D6: dotnet format starts Fix All from the first throw it finds. When that is an Option throw the key is
+    // missing, and a missing key matches every other key-less action, so the batch fixer would still turn every
+    // Option throw into None. The provider refuses a Fix All without a key instead.
+    [Fact]
+    public async Task FixAllWithoutAKeyAppliesNothing()
+    {
+        var changed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.FixAllWithoutKeyAsync(
+            Usings + @"
+public class Sample
+{
+    public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
+    public Option<int> Find(int id) => throw new InvalidOperationException(""db down"");
+    public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+}").ConfigureAwait(true);
+
+        Assert.Null(changed);
+    }
+
+    // BS2-FX-012: with another using static that also has Left, the bare name is ambiguous (CS0121).
+    [Fact]
+    public Task CodeFixQualifiesLeftWhenAnotherStaticImportHasLeftToo() =>
+        VerifyCodeFixAsync(
+            "using static Helpers;\n" + Usings + @"
+public static class Helpers
+{
+    public static Either<L, R> Left<L, R>(L left) => default;
+}
+
+public class Sample
+{
+    public Either<Error, int> Run(int x) => x > 0 ? x : [|throw new ArgumentException(""neg"")|];
+}",
+            "using static Helpers;\n" + Usings + @"
+public static class Helpers
+{
+    public static Either<L, R> Left<L, R>(L left) => default;
+}
+
+public class Sample
+{
+    public Either<Error, int> Run(int x) => x > 0 ? x : Prelude.Left<Error, int>(Error.New(new ArgumentException(""neg"")));
+}");
+
     // BS-FX-009: a member named Error (or Prelude) hides the type in Error.New(…).
     [Fact]
     public Task CodeFixQualifiesErrorWhenMemberIsNamedError() =>

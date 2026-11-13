@@ -51,12 +51,21 @@ internal sealed class NameWriter
             ? Receiver(type)
             : "global::" + metadataName;
 
-    /// <summary>A LanguageExt.Prelude member: bare when statically imported, otherwise qualified.</summary>
+    /// <summary>
+    /// A LanguageExt.Prelude member: bare when the name means only Prelude's member here, otherwise qualified.
+    /// When another <c>using static</c> or the type itself also has a member with that name, the bare call is
+    /// ambiguous (CS0121) or binds to the other one.
+    /// </summary>
     public string PreludeMember(string name)
     {
-        var staticallyImported = _semanticModel.LookupSymbols(_position, name: name)
-            .Any(symbol => symbol.ContainingType?.ToDisplayString() == "LanguageExt.Prelude");
+        var symbols = _semanticModel.LookupSymbols(_position, name: name);
+        var onlyPrelude = !symbols.IsEmpty
+            && symbols.All(symbol => symbol.ContainingType?.ToDisplayString() == "LanguageExt.Prelude");
 
-        return staticallyImported ? name : $"{Receiver("LanguageExt.Prelude")}.{name}";
+        return onlyPrelude ? name : $"{Receiver("LanguageExt.Prelude")}.{name}";
     }
+
+    /// <summary>An identifier as it has to be written in code: a reserved word gets its <c>@</c> ("@event").</summary>
+    public static string Identifier(string name) =>
+        SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 }
