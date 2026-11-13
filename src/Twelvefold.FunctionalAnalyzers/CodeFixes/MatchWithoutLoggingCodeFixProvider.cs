@@ -125,7 +125,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                     logStatement.WithLeadingTrivia(SyntaxFactory.Whitespace(inner)).WithTrailingTrivia(endOfLine),
                     SyntaxFactory.ReturnStatement(body.WithoutTrivia())
                         .WithReturnKeyword(SyntaxFactory.Token(SyntaxKind.ReturnKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-                        .WithLeadingTrivia(SyntaxFactory.Whitespace(inner))
+                        .WithLeadingTrivia(CommentLines(body.GetLeadingTrivia(), inner, endOfLine).Add(SyntaxFactory.Whitespace(inner)))
                         .WithTrailingTrivia(endOfLine),
                 }),
                 SyntaxFactory.Token(SyntaxKind.CloseBraceToken)
@@ -146,16 +146,22 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 return document;
             }
 
-            // The new statement gets only the return's indentation. Everything else before the return (comments,
-            // and #if blocks, which are trivia when inactive) stays on the return, once. When the return shares its
-            // line with code before it ("{ Count++; return …; }"), the log call goes on that line too.
+            // Nothing before the return is copied. Preprocessor lines in its leading trivia (an #endif closing an
+            // active block, or a whole inactive block) move in front of the log call, so the call is never inside
+            // an #if; comments after them stay on the return. When the return shares its line with code before it
+            // ("{ Count++; return …; }"), the log call goes on that line too.
+            var leading = statement.GetLeadingTrivia();
+            var afterDirectives = LastIndexOfDirective(leading) + 1;
             var startsLine = string.IsNullOrWhiteSpace(LineTextBefore(root, statement.SpanStart));
-            newRoot = root.InsertNodesBefore(statement, new[]
+            var log = startsLine
+                ? logStatement
+                    .WithLeadingTrivia(SyntaxFactory.TriviaList(leading.Take(afterDirectives)).AddRange(Indentation(statement)))
+                    .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
+                : logStatement.WithTrailingTrivia(SyntaxFactory.Space);
+            newRoot = root.ReplaceNode(statement, new SyntaxNode[]
             {
-                (startsLine
-                    ? logStatement.WithLeadingTrivia(Indentation(statement)).WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
-                    : logStatement.WithTrailingTrivia(SyntaxFactory.Space))
-                    .WithAdditionalAnnotations(Inserted),
+                log.WithAdditionalAnnotations(Inserted),
+                startsLine ? statement.WithLeadingTrivia(leading.Skip(afterDirectives)) : statement,
             });
         }
 
@@ -206,6 +212,25 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         var text = root.GetText();
         var line = text.Lines.GetLineFromPosition(position);
         return text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(line.Start, position));
+    }
+
+    /// <summary>Each comment in <paramref name="trivia"/> on its own line at <paramref name="indent"/>.</summary>
+    private static SyntaxTriviaList CommentLines(SyntaxTriviaList trivia, string indent, SyntaxTrivia endOfLine) =>
+        SyntaxFactory.TriviaList(trivia
+            .Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia))
+            .SelectMany(comment => new[] { SyntaxFactory.Whitespace(indent), comment, endOfLine }));
+
+    private static int LastIndexOfDirective(SyntaxTriviaList trivia)
+    {
+        for (var i = trivia.Count - 1; i >= 0; i--)
+        {
+            if (trivia[i].IsDirective || trivia[i].IsKind(SyntaxKind.DisabledTextTrivia))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static int LastIndexOfComment(SyntaxTriviaList trivia)

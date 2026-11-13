@@ -499,8 +499,8 @@ public class Sample
     public Sample(ILogger logger) => _logger = logger;
 ";
 
-    // BS-FX-001 / BS-RS-001: the log line gets only indentation; an inactive #if block before the return
-    // must not be copied (it would run twice when the symbol is defined).
+    // BS-FX-001 / BS-RS-001: an inactive #if block before the return must not be copied (it would run twice
+    // when the symbol is defined), and the log line goes after it, outside the block.
     [Fact]
     public Task CodeFixDoesNotCopyInactiveDirectiveBlock() =>
         VerifyCodeFixAsync(
@@ -521,10 +521,10 @@ public class Sample
         => result.Match(
             Left: e =>
             {
-                _logger.LogWarning(""Returning Left: {Left}"", e);
 #if AUDIT
                 Count++;
 #endif
+                _logger.LogWarning(""Returning Left: {Left}"", e);
                 return Prelude.Left<Error, int>(e);
             },
             Right: value => Prelude.Right<Error, int>(value));
@@ -782,6 +782,61 @@ public class C
     public Either<Error, int> Handle(Either<Error, int> result)
         => result.Match(
             Left: e => { Count++; _logger.LogWarning(""Returning Left: {Left}"", e); return Prelude.Left<Error, int>(e); },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #9 review: with the #if active, the #endif is the return's trivia; the log line must go after it,
+    // not inside the block, or logging would depend on the build configuration.
+    [Fact]
+    public Task CodeFixPutsLogAfterActiveDirectiveBlock() =>
+        VerifyCodeFixAsync(
+            "#define AUDIT\n" + Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+#if AUDIT
+                Count++;
+#endif
+                return [|Prelude.Left<Error, int>(e)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            "#define AUDIT\n" + Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+#if AUDIT
+                Count++;
+#endif
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #9 review: a comment on its own line between => and the body survives.
+    [Fact]
+    public Task CodeFixKeepsCommentBeforeExpressionBody() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+                // the caller reports it
+                [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                // the caller reports it
+                return Prelude.Left<Error, int>(left);
+            },
             Right: value => Prelude.Right<Error, int>(value));
 }");
 }

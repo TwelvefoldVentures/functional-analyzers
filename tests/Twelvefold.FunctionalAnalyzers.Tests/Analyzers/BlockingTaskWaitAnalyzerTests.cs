@@ -795,8 +795,30 @@ public class Sample
     }
 }");
 
-    [Fact]
-    public Task CodeFixInsideTryCatchingOtherException() =>
+    // PR #9 review: a typed catch never saw the wrapped exception before the fix and would catch it after.
+    [Theory]
+    [InlineData("catch (InvalidOperationException ex) { return ex.Message; }")]
+    [InlineData("catch (TimeoutException) { return \"timeout\"; }")]
+    [InlineData("catch (Exception ex) when (ex.Message.Length > 0) { return \"filtered\"; }")]
+    public Task NoCodeFixInsideTryWithTypedOrFilteredCatch(string catchClause) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.Result|];
+            return ""ok"";
+        }
+        " + catchClause + @"
+    }
+}");
+
+    [Theory]
+    [InlineData("catch (Exception ex) { return ex.Message; }")]
+    [InlineData("catch { return \"failed\"; }")]
+    public Task CodeFixInsideTryWithCatchAllThatDoesNotLook(string catchClause) =>
         VerifyCodeFixAsync(
             ThreadingUsings + @"
 public class Sample
@@ -808,10 +830,7 @@ public class Sample
             var value = [|input.Result|];
             return ""ok"";
         }
-        catch (InvalidOperationException ex)
-        {
-            return ex.Message;
-        }
+        " + catchClause + @"
     }
 }",
             ThreadingUsings + @"
@@ -824,10 +843,7 @@ public class Sample
             var value = await input;
             return ""ok"";
         }
-        catch (InvalidOperationException ex)
-        {
-            return ex.Message;
-        }
+        " + catchClause + @"
     }
 }");
 

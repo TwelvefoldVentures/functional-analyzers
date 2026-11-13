@@ -69,9 +69,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // Monitor.Exit after the await can run on another thread and throw SynchronizationLockException
         }
 
-        if (throwsAggregate && CatchLooksAtAggregateException(blockingCall, semanticModel, context.CancellationToken))
+        if (throwsAggregate && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))
         {
-            return; // .Result throws AggregateException, await throws the inner exception: the catch would stop matching
+            return; // .Result throws AggregateException, await throws the inner exception: a catch can match differently
         }
 
         var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
@@ -224,12 +224,14 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// True when the call sits in the <c>try</c> block of a try statement, in the same function, whose catch
-    /// clauses refer to <c>AggregateException</c> (as the caught type, in a filter or in the body) or read
-    /// <c>Exception.InnerException</c>. Those catches see a different exception once the call is awaited.
-    /// A catch that doesn't look (<c>catch (Exception ex) { Log(ex); }</c>) still runs, with the inner exception.
+    /// True when the call sits in the <c>try</c> block of a try statement, in the same function, with a catch
+    /// that can behave differently once <c>AggregateException</c> becomes the inner exception: one that catches a
+    /// type other than <c>Exception</c> (<c>catch (TimeoutException)</c> starts matching, <c>catch
+    /// (AggregateException)</c> stops), has a filter, refers to <c>AggregateException</c> or reads
+    /// <c>Exception.InnerException</c>. A catch-all that doesn't look (<c>catch</c>, or <c>catch (Exception ex) {
+    /// Log(ex); }</c>) still runs, with the inner exception.
     /// </summary>
-    private static bool CatchLooksAtAggregateException(SyntaxNode call, SemanticModel semanticModel, CancellationToken cancellationToken)
+    private static bool CatchSeesDifferentException(SyntaxNode call, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
         foreach (var ancestor in call.Ancestors())
         {
@@ -240,12 +242,28 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 case MemberDeclarationSyntax when ancestor is not GlobalStatementSyntax:
                     return false;
                 case TryStatementSyntax tryStatement when tryStatement.Block.Span.Contains(call.Span)
-                    && tryStatement.Catches.Any(catchClause => MentionsAggregateException(catchClause, semanticModel, cancellationToken)):
+                    && tryStatement.Catches.Any(catchClause => CatchesDifferently(catchClause, semanticModel, cancellationToken)):
                     return true;
             }
         }
 
         return false;
+    }
+
+    private static bool CatchesDifferently(CatchClauseSyntax catchClause, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        if (catchClause.Filter is not null)
+        {
+            return true;
+        }
+
+        if (catchClause.Declaration is { } declaration
+            && semanticModel.GetTypeInfo(declaration.Type, cancellationToken).Type?.ToDisplayString() != "System.Exception")
+        {
+            return true;
+        }
+
+        return MentionsAggregateException(catchClause, semanticModel, cancellationToken);
     }
 
     private static bool MentionsAggregateException(CatchClauseSyntax catchClause, SemanticModel semanticModel, CancellationToken cancellationToken) =>
