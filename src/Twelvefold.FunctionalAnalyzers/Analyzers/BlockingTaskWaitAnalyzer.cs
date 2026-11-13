@@ -14,9 +14,9 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 /// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
 /// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
 /// reported and a Task subclass is. Wait and GetResult count only when called (a method group doesn't block).
-/// GetResult on a task's awaiter counts wherever the awaiter comes from. One exception: inside a custom awaiter's own
-/// GetResult, blocking on the awaiter's own task (or its stored awaiter) isn't reported, since the compiler calls
-/// that method only after that task has finished. Any other task there is reported. Plain tasks are left to
+/// GetResult on a task's awaiter counts wherever the awaiter comes from. Inside a custom awaiter, forwarding to a
+/// finished task is reported too: telling which of its tasks has finished needs flow analysis this rule doesn't do,
+/// and an exemption added later reports in fewer places, which isn't a breaking change. Plain tasks are left to
 /// general-purpose analyzers such as VSTHRD002.
 /// <para>
 /// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it), and on a
@@ -80,7 +80,6 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         };
 
         if (!blocks
-            || IsCustomAwaitersOwnTask(taskReceiver ?? receiver, context.Node, semanticModel, cancellationToken)
             || IsInsideNameof(context.Node, semanticModel, cancellationToken)
             || IsInsideExpressionTree(context.Node, semanticModel, cancellationToken)
             || IsContinueWithAntecedent(taskReceiver, semanticModel, cancellationToken))
@@ -163,34 +162,6 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
                 binding.SpanStart,
             _ => null,
         };
-
-    /// <summary>
-    /// True when <paramref name="target"/> (the task blocked on, or a stored awaiter) is an instance field or property
-    /// of a custom awaiter, read inside that awaiter's own GetResult. A custom awaiter is a type that implements
-    /// INotifyCompletion; the compiler calls its GetResult only once the operation it wraps has finished, so blocking
-    /// on that operation there doesn't wait. A different task in the same method can still block and is reported.
-    /// </summary>
-    private static bool IsCustomAwaitersOwnTask(ExpressionSyntax? target, SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        if (semanticModel.GetEnclosingSymbol(node.SpanStart, cancellationToken) is not IMethodSymbol { Name: "GetResult", ContainingType: { } awaiter }
-            || !awaiter.AllInterfaces.Any(i =>
-                i.Name is "INotifyCompletion" or "ICriticalNotifyCompletion"
-                && i.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices"))
-        {
-            return false;
-        }
-
-        ExpressionSyntax? member = Unwrap(target) switch
-        {
-            IdentifierNameSyntax identifier => identifier,
-            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } thisAccess => thisAccess,
-            _ => null,
-        };
-
-        var symbol = member is null ? null : semanticModel.GetSymbolInfo(member, cancellationToken).Symbol;
-        return symbol is IFieldSymbol { IsStatic: false } or IPropertySymbol { IsStatic: false }
-            && SymbolEqualityComparer.Default.Equals(symbol.ContainingType.OriginalDefinition, awaiter.OriginalDefinition);
-    }
 
     /// <summary>Looks through parentheses and the null-forgiving <c>!</c>.</summary>
     private static ExpressionSyntax? Unwrap(ExpressionSyntax? expression)
