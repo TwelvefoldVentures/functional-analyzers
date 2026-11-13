@@ -83,7 +83,9 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         }
 
         // Option<int>? and (on v4, where Either is a struct) Either<L, R>?: build the inner type's failure, which
-        // converts to the nullable one.
+        // converts to the nullable one. A Task wrapper keeps the nullable type, since Task<Option<int>> doesn't
+        // convert to Task<Option<int>?>.
+        var resultType = valueType;
         valueType = FunctionalTypeInspector.UnwrapNullable(valueType)!;
 
         var names = new NameWriter(semanticModel, position);
@@ -100,7 +102,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             // ValueTask.FromResult only exists on .NET 5+, so ValueTask uses its constructor, which works everywhere.
             failure = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
                 ? $"new {names.Type(wrapper)}({failure})"
-                : $"{names.Receiver("System.Threading.Tasks.Task")}.FromResult<{names.Type(valueType)}>({failure})";
+                : $"{names.Receiver("System.Threading.Tasks.Task")}.FromResult<{names.Type(resultType)}>({failure})";
         }
 
         var replacement = SyntaxFactory.ParseExpression(failure);

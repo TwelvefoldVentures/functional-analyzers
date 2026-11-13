@@ -9,7 +9,14 @@ namespace Twelvefold.FunctionalAnalyzers.Tests.Verifiers;
 /// <summary>Runs one analyzer over a source and returns its diagnostics, for checks Roslynator.Testing doesn't make (the message text).</summary>
 internal static class DiagnosticRunner
 {
-    public static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(DiagnosticAnalyzer analyzer, string source, string? enable = null)
+    public static Task<ImmutableArray<Diagnostic>> GetDiagnosticsWithLanguageExtAsync(DiagnosticAnalyzer analyzer, string source) =>
+        GetDiagnosticsAsync(analyzer, source, enable: null, MetadataReference.CreateFromFile(typeof(LanguageExt.Option<>).Assembly.Location));
+
+    public static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(
+        DiagnosticAnalyzer analyzer,
+        string source,
+        string? enable = null,
+        params MetadataReference[] extraReferences)
     {
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
         if (enable is not null)
@@ -20,7 +27,7 @@ internal static class DiagnosticRunner
         var compilation = CSharpCompilation.Create(
             "Test",
             new[] { CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview)) },
-            CSharpTestOptions.Default.MetadataReferences,
+            CSharpTestOptions.Default.MetadataReferences.Concat(extraReferences),
             options);
 
         return await compilation

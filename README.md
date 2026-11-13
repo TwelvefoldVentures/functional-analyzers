@@ -12,15 +12,25 @@ The rules came out of [Twelvefold Ventures](https://twelvefoldventures.com)' own
 dotnet add package Twelvefold.FunctionalAnalyzers
 ```
 
-The package is a development dependency: it runs at build time and in the IDE, and it adds nothing to your app's output or to your own package's dependencies.
+The package is a development dependency: it runs at build time and in the IDE, and it adds nothing to your app's output. It stays out of your own package's dependencies as long as the reference is private.
 
-**Requirements:** the .NET 9 SDK or later, or Visual Studio 2022 17.12 or later. The analyzers are built against Roslyn 4.12, and an older compiler won't load them. Your projects can target any framework.
+`dotnet add package` marks the reference private (`PrivateAssets="all"`), with or without central package management, and so does a `GlobalPackageReference`. If you write the reference by hand, for example in a `Directory.Build.props`, add that attribute yourself:
+
+```xml
+<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0" PrivateAssets="all" />
+```
+
+Without it, your packed library lists the analyzer as a dependency, and it runs on the code of every project that references yours.
+
+**Requirements:** the .NET 9 SDK or later, or Visual Studio 2022 17.12 or later. The analyzers are built against Roslyn 4.12. An older compiler, such as the .NET 8 SDK's (Roslyn 4.11), reports warning CS9057 and skips the rules; with `TreatWarningsAsErrors` that warning fails the build. Your projects can target any framework.
+
+**Generated code isn't analyzed.** That includes Razor `@code` blocks, which compile into generated files, and source-generator output. The rules see the code you write in `.cs` files.
 
 ## The rules
 
 | Rule | What it flags | Default | Code fix |
 |---|---|---|---|
-| [TFP001](docs/rules/TFP001.md) | `throw` inside a member that returns a LanguageExt type | Warning | Yes |
+| [TFP001](docs/rules/TFP001.md) | `throw` inside a method, lambda or property that returns a LanguageExt type | Warning | Yes |
 | [TFP002](docs/rules/TFP002.md) | A `Match` lambda that returns `Left` without logging | Warning | Yes, with a logger in scope |
 | [TFP003](docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` (with or without `ConfigureAwait`) on a task of a LanguageExt type | Warning | Yes, in `async` members |
 | [TFT001](docs/rules/TFT001.md) | Underscores in test method names | **Off** | Yes |

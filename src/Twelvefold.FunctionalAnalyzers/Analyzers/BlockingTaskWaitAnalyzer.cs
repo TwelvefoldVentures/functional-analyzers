@@ -13,7 +13,9 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 /// Reports blocking on a Task or ValueTask whose result is a LanguageExt type: reading <c>Result</c> (member access,
 /// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
 /// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
-/// reported and a Task subclass is. Plain tasks are left to general-purpose analyzers such as VSTHRD002.
+/// reported and a Task subclass is. Wait and GetResult count only when called (a method group doesn't block), and
+/// GetResult only as <c>task.GetAwaiter().GetResult()</c>: an awaiter held in a field or variable is what a custom
+/// awaiter forwards to once the task has finished. Plain tasks are left to general-purpose analyzers such as VSTHRD002.
 /// <para>
 /// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it), and on a
 /// <c>ContinueWith</c> callback's own task parameter, which has already finished. The squiggle covers only the
@@ -58,6 +60,12 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             return; // most member accesses: skip before asking the semantic model
         }
 
+        var isCall = context.Node.Parent is InvocationExpressionSyntax call && call.Expression == context.Node;
+        if (name.Identifier.ValueText != "Result" && !isCall)
+        {
+            return; // "Action a = task.Wait;" converts a method group; nothing runs yet
+        }
+
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
         var symbol = semanticModel.GetSymbolInfo(name, cancellationToken).Symbol;
@@ -65,7 +73,8 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         {
             IPropertySymbol property => (IsTaskResult(property), receiver),
             IMethodSymbol { Name: "Wait" } wait => (IsTaskWait(wait) && IsLanguageExtTask(receiver, semanticModel, cancellationToken), receiver),
-            IMethodSymbol { Name: "GetResult" } getResult => (IsAwaiterGetResult(getResult), AwaiterReceiver(receiver)),
+            IMethodSymbol { Name: "GetResult" } getResult when AwaiterReceiver(receiver) is { } task =>
+                (IsAwaiterGetResult(getResult), task),
             _ => (false, null),
         };
 
@@ -127,7 +136,7 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// For <c>x.GetAwaiter().GetResult()</c> the <c>x</c>, and for <c>x?.GetAwaiter().GetResult()</c> the <c>x</c> of the
-    /// <c>?.</c>; for an awaiter held in a variable, nothing.
+    /// <c>?.</c>; for an awaiter held in a field or variable, nothing, and the call isn't reported.
     /// </summary>
     private static ExpressionSyntax? AwaiterReceiver(ExpressionSyntax? receiver) =>
         receiver switch

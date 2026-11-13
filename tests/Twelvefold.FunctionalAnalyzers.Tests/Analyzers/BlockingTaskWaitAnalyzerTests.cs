@@ -1105,4 +1105,33 @@ public class Sample
         return value.IfNone(0);
     }
 }");
+
+    // PR #10 review: only a call blocks. Converting Wait or GetResult to a delegate doesn't.
+    [Fact]
+    public Task DoesNotReportMethodGroups() =>
+        VerifyNoDiagnosticAsync("using System;\n" + Usings + @"
+public class Sample
+{
+    public Action Waiter(Task<Option<int>> input) => input.Wait;
+
+    public Func<Option<int>> Getter(Task<Option<int>> input) => input.GetAwaiter().GetResult;
+}");
+
+    // PR #10 review: GetResult counts only as task.GetAwaiter().GetResult(). An awaiter held in a field or variable
+    // is how a custom awaiter forwards to the task's, after the task has finished, and that doesn't block.
+    [Fact]
+    public Task DoesNotReportGetResultOnAStoredAwaiter() =>
+        VerifyNoDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public readonly struct ForwardingAwaiter : INotifyCompletion
+{
+    private readonly TaskAwaiter<Option<int>> _inner;
+
+    public ForwardingAwaiter(Task<Option<int>> task) => _inner = task.GetAwaiter();
+
+    public bool IsCompleted => _inner.IsCompleted;
+
+    public Option<int> GetResult() => _inner.GetResult();
+
+    public void OnCompleted(Action continuation) => _inner.OnCompleted(continuation);
+}");
 }

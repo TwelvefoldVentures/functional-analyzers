@@ -39,6 +39,19 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
 
         context.ReportDiagnostic(Diagnostic.Create(
             DiagnosticDescriptors.ThrowInFunctionalReturn,
-            context.Node.GetLocation()));
+            context.Node.GetLocation(),
+            FunctionKind(context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken))));
     }
+
+    /// <summary>What the message calls the function that decides: the nearest method, lambda, local function or property.</summary>
+    private static string FunctionKind(ISymbol? symbol) =>
+        symbol switch
+        {
+            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } => "lambda",
+            IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "local function",
+            IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "property",
+            IPropertySymbol => "property",
+            IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "operator",
+            _ => "method",
+        };
 }
