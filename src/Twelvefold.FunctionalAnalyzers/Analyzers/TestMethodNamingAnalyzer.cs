@@ -39,7 +39,8 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var methodName = methodDeclaration.Identifier.Text;
+        // ValueText: "@Verbatim_Name" is the method Verbatim_Name.
+        var methodName = methodDeclaration.Identifier.ValueText;
 
         // Check if name contains underscores
         if (ContainsUnderscores(methodName))
@@ -69,8 +70,17 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
                 return false;
             }
 
-            // xUnit, NUnit and MSTest test attributes, matched by fully qualified name.
-            return TestAttributeNames.Contains(attributeClass.ToDisplayString());
+            // xUnit, NUnit and MSTest test attributes, matched by namespace and name so a generic one
+            // (NUnit's TestCase<T>) matches too, and through base types so a derived one ([SkippableFact]) does.
+            for (var type = attributeClass; type is not null; type = type.BaseType)
+            {
+                if (TestAttributeNames.Contains(type.ContainingNamespace?.ToDisplayString() + "." + type.Name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         });
     }
 

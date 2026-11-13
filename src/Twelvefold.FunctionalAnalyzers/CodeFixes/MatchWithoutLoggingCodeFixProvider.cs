@@ -55,6 +55,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (!IsWholeReturnedValue(leftExpression, lambda))
+        {
+            return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
+        }
+
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
@@ -179,8 +184,33 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// them differently.
     /// </summary>
     private static bool IsFailureHandler(SemanticModel semanticModel, LambdaExpressionSyntax lambda) =>
-        lambda.Parent is ArgumentSyntax argument
-        && semanticModel.GetOperation(argument) is IArgumentOperation { Parameter.Name: "Left" or "Fail" };
+        WalkUpParenthesesAndCasts(lambda).Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } argument
+        && semanticModel.GetOperation(invocation) is IInvocationOperation operation
+        // An argument operation's syntax is the ArgumentSyntax, or for "(e => …)" the lambda inside it; a default
+        // argument's syntax is the whole call, which is never inside one argument.
+        && operation.Arguments.Any(candidate =>
+            argument.Span.Contains(candidate.Syntax.Span) && candidate.Parameter?.Name is "Left" or "Fail");
+
+    /// <summary>
+    /// True when the Left is everything the lambda returns at that point, apart from parentheses and casts: the
+    /// expression body, or a return statement's whole expression. Not when it is one branch of a <c>?:</c> or
+    /// <c>switch</c>, where the log line would run on the other branches too.
+    /// </summary>
+    private static bool IsWholeReturnedValue(ExpressionSyntax leftExpression, LambdaExpressionSyntax lambda)
+    {
+        var top = WalkUpParenthesesAndCasts(leftExpression);
+        return top == lambda.Body || top.Parent is ReturnStatementSyntax;
+    }
+
+    private static SyntaxNode WalkUpParenthesesAndCasts(SyntaxNode node)
+    {
+        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        {
+            node = node.Parent;
+        }
+
+        return node;
+    }
 
     /// <summary>The whitespace after the last line break (or directive) in the statement's leading trivia.</summary>
     private static SyntaxTriviaList Indentation(SyntaxNode statement)

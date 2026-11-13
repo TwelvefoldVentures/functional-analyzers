@@ -672,4 +672,55 @@ public class Sample
 {
     public Either<Error, int> Run(int x) => x > 0 ? x : /* why */ Left<Error, int>(Error.New(new ArgumentException(""neg"")));
 }");
+
+    // BS-FN-009: Nullable<T> around a LanguageExt struct (Either is a struct in v4, a class in v5).
+    [Theory]
+    [InlineData("Option<int>?")]
+    [InlineData("Either<Error, int>?")]
+    [InlineData("Task<Option<int>?>")]
+    public Task ReportsThrowInMemberReturningNullableFunctionalType(string returnType) =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public " + returnType + @" Run()
+    {
+        [|throw new InvalidOperationException();|]
+    }
+}");
+
+    // PR #9 review: a comment on its own line between throw and the exception survives.
+    [Fact]
+    public Task CodeFixKeepsOwnLineCommentBeforeException() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            [|throw
+                // rule 7
+                new ArgumentOutOfRangeException(nameof(x));|]
+        }
+
+        return x;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            return
+                // rule 7
+                Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))));
+        }
+
+        return x;
+    }
+}");
 }

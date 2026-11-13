@@ -18,7 +18,11 @@ First public release.
 - Fix All applies only the kind of fix it was started from. For **TFP001**, "Return Left" no longer also turns `Option` throws into `None`.
 - **TFP003** fix: not offered beside a ref conditional (`c ? ref a : ref b`), which the compiler only rejects when it builds.
 - **TFT001** fix: not offered when the new name isn't a valid identifier (`_404_X`, `_`). A verbatim `@` is dropped before converting.
-- **TFT001** fix: not offered when the new name is already taken in the type. Fix All can still give two methods the same name (`Adds_item` and `Adds_Item` both become `AddsItem`); the build then reports CS0111 and one of them needs renaming by hand.
+- **TFT001** fix: not offered when the new name is already taken in the type.
+- **TFP003** matches calls by the symbol they bind to. It also reports `?.Result`, `?.Wait()`, `?.GetAwaiter().GetResult()`, `Result` in a property pattern, `GetResult()` on a stored awaiter, a `Task` subclass and a nullable result type (`Task<Option<int>?>`). It no longer reports inside `nameof`, inside an expression tree, on a `ContinueWith` callback's own task, or on a method of your own named `Wait`. The squiggle covers only the blocking part.
+- **TFP002** reports a `Left` returned through `?:`, `switch`, parentheses or a cast, a lambda passed in parentheses or behind a cast, and v5's `new Either<L, R>.Left(…)`. A namespace like `LanguageExtras` no longer counts as LanguageExt, nor `Microsoft.Extensions.LoggingX` as logging. The fix isn't offered when the `Left` is only one branch of the returned value.
+- **TFP001** reports nullable LanguageExt return types (`Option<int>?`, `Task<Option<int>?>`), the same on v4 and v5.
+- **TFT001** recognizes generic test attributes (`[TestCase<T>]`) and attributes derived from the listed ones (`[SkippableFact]`). Its message names the method without a verbatim `@`. Fix All can still give two methods the same name (`Adds_item` and `Adds_Item` both become `AddsItem`); the build then reports CS0111 and one of them needs renaming by hand.
 - **TFT001**: PascalCase test method names without underscores, for xUnit, NUnit and MSTest. Off by default.
 - Support for LanguageExt v4 (4.4.x) and v5 (5.0 beta) from one package.
 

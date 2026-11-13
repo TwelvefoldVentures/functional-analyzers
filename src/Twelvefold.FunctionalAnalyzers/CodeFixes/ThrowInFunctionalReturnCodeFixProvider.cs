@@ -82,6 +82,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             wrapper = isAsync ? null : taskWrapper;
         }
 
+        // Option<int>? and (on v4, where Either is a struct) Either<L, R>?: build the inner type's failure, which
+        // converts to the nullable one.
+        valueType = FunctionalTypeInspector.UnwrapNullable(valueType)!;
+
         var names = new NameWriter(semanticModel, position);
         var exception = exceptionExpression.WithoutTrivia().ToString();
         var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
@@ -181,9 +185,12 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         ExpressionSyntax exceptionExpression,
         ExpressionSyntax replacement)
     {
-        // Comments around the exception survive: "throw /* why */ new X() /* note */;" keeps both.
+        // Comments around the exception survive: "throw /* why */ new X() /* note */;" keeps both, and so does a
+        // comment on its own line between throw and the exception. When there is one, the trivia between the two is
+        // kept as it was, so only the word "throw" changes.
         var throwKeyword = throwStatement?.ThrowKeyword ?? throwExpression!.ThrowKeyword;
-        var keywordComments = throwKeyword.TrailingTrivia.Any(IsComment) ? throwKeyword.TrailingTrivia : default;
+        var between = throwKeyword.TrailingTrivia.AddRange(exceptionExpression.GetLeadingTrivia());
+        var keywordComments = between.Any(IsComment) ? between : default;
         replacement = replacement.WithTrailingTrivia(exceptionExpression.GetTrailingTrivia());
 
         SyntaxNode newRoot;

@@ -4,10 +4,22 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 
+/// <summary>
+/// Reports blocking on a Task or ValueTask whose result is a LanguageExt type: reading <c>Result</c> (member access,
+/// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
+/// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
+/// reported and a Task subclass is. Plain tasks are left to general-purpose analyzers such as VSTHRD002.
+/// <para>
+/// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it), and on a
+/// <c>ContinueWith</c> callback's own task parameter, which has already finished. The squiggle covers only the
+/// blocking part (<c>.Result</c>, <c>.Wait()</c>, <c>.GetAwaiter().GetResult()</c>), not the receiver.
+/// </para>
+/// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 {
@@ -24,73 +36,213 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
 
-        context.RegisterSyntaxNodeAction(AnalyzeMemberAccess, SyntaxKind.SimpleMemberAccessExpression);
+        context.RegisterSyntaxNodeAction(
+            AnalyzeName,
+            SyntaxKind.SimpleMemberAccessExpression,
+            SyntaxKind.MemberBindingExpression,
+            SyntaxKind.Subpattern);
     }
 
-    private static void AnalyzeMemberAccess(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeName(SyntaxNodeAnalysisContext context)
     {
-        if (context.Node is not MemberAccessExpressionSyntax memberAccess)
+        var (name, receiver) = context.Node switch
+        {
+            MemberAccessExpressionSyntax memberAccess => (memberAccess.Name, (ExpressionSyntax?)memberAccess.Expression),
+            MemberBindingExpressionSyntax binding => (binding.Name, ConditionalReceiver(binding)),
+            SubpatternSyntax subpattern => (FirstPatternName(subpattern), null),
+            _ => (null, null),
+        };
+
+        if (name is null || name.Identifier.ValueText is not ("Result" or "Wait" or "GetResult"))
+        {
+            return; // most member accesses: skip before asking the semantic model
+        }
+
+        var semanticModel = context.SemanticModel;
+        var cancellationToken = context.CancellationToken;
+        var symbol = semanticModel.GetSymbolInfo(name, cancellationToken).Symbol;
+        var (blocks, taskReceiver) = symbol switch
+        {
+            IPropertySymbol property => (IsTaskResult(property), receiver),
+            IMethodSymbol { Name: "Wait" } wait => (IsTaskWait(wait) && IsLanguageExtTask(receiver, semanticModel, cancellationToken), receiver),
+            IMethodSymbol { Name: "GetResult" } getResult => (IsAwaiterGetResult(getResult), AwaiterReceiver(receiver)),
+            _ => (false, null),
+        };
+
+        if (!blocks
+            || IsInsideNameof(context.Node, semanticModel, cancellationToken)
+            || IsInsideExpressionTree(context.Node, semanticModel, cancellationToken)
+            || IsContinueWithAntecedent(taskReceiver, semanticModel, cancellationToken))
         {
             return;
         }
 
-        var location = GetBlockingCallLocation(memberAccess, context.SemanticModel, context.CancellationToken);
-        if (location is not null)
-        {
-            context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.BlockingTaskWait, location));
-        }
+        context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.BlockingTaskWait, Location(context.Node, name, receiver)));
     }
 
-    /// <summary>
-    /// Returns where to report when <paramref name="memberAccess"/> blocks on a Task or ValueTask whose result
-    /// is a LanguageExt type: <c>.Result</c>, <c>.Wait()</c> or <c>.GetAwaiter().GetResult()</c>, including
-    /// <c>.ConfigureAwait(…).GetAwaiter().GetResult()</c>.
-    /// Plain tasks are left to general-purpose analyzers such as VSTHRD002.
-    /// </summary>
-    private static Location? GetBlockingCallLocation(
-        MemberAccessExpressionSyntax memberAccess,
-        SemanticModel semanticModel,
-        CancellationToken cancellationToken)
+    /// <summary><c>Task&lt;T&gt;.Result</c> or <c>ValueTask&lt;T&gt;.Result</c> where T is a LanguageExt type.</summary>
+    private static bool IsTaskResult(IPropertySymbol property) =>
+        property.Name == "Result"
+        && FunctionalTypeInspector.TryUnwrapTaskLike(property.ContainingType, out _, out var result)
+        && FunctionalTypeInspector.IsAnyLanguageExtType(result);
+
+    /// <summary>Any overload of <c>System.Threading.Tasks.Task.Wait</c>.</summary>
+    private static bool IsTaskWait(IMethodSymbol method) =>
+        method.ContainingType is { Name: "Task", Arity: 0 } task
+        && task.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+
+    private static bool IsLanguageExtTask(ExpressionSyntax? receiver, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
-        switch (memberAccess.Name.Identifier.ValueText)
+        for (var type = receiver is null ? null : semanticModel.GetTypeInfo(receiver, cancellationToken).Type; type is not null; type = type.BaseType)
         {
-            case "Result" when IsTaskOfLanguageExtType(memberAccess.Expression, semanticModel, cancellationToken)
-                               && semanticModel.GetSymbolInfo(memberAccess, cancellationToken).Symbol is IPropertySymbol:
-                return memberAccess.GetLocation();
-
-            case "Wait" when memberAccess.Parent is InvocationExpressionSyntax invocation
-                             && IsTaskOfLanguageExtType(memberAccess.Expression, semanticModel, cancellationToken):
-                return invocation.Parent is ExpressionStatementSyntax statement
-                    ? statement.GetLocation()
-                    : invocation.GetLocation();
-
-            case "GetResult" when memberAccess.Parent is InvocationExpressionSyntax getResult
-                                  && memberAccess.Expression is InvocationExpressionSyntax
-                                  {
-                                      Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter,
-                                  }
-                                  && (IsTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken)
-                                      || IsConfiguredTaskOfLanguageExtType(getAwaiter.Expression, semanticModel, cancellationToken)):
-                return getResult.GetLocation();
-
-            default:
-                return null;
+            if (FunctionalTypeInspector.TryUnwrapTaskLike(type, out _, out var result))
+            {
+                return FunctionalTypeInspector.IsAnyLanguageExtType(result);
+            }
         }
+
+        return false;
     }
 
-    private static bool IsTaskOfLanguageExtType(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
-        FunctionalTypeInspector.TryUnwrapTaskLike(semanticModel.GetTypeInfo(expression, cancellationToken).Type, out _, out var resultType)
-        && FunctionalTypeInspector.IsAnyLanguageExtType(resultType);
+    /// <summary>
+    /// <c>GetResult</c> on the awaiter of a task of a LanguageExt type: TaskAwaiter&lt;T&gt;, ValueTaskAwaiter&lt;T&gt;,
+    /// or the awaiter nested in ConfiguredTaskAwaitable&lt;T&gt; / ConfiguredValueTaskAwaitable&lt;T&gt;.
+    /// </summary>
+    private static bool IsAwaiterGetResult(IMethodSymbol method)
+    {
+        var awaiter = method.ContainingType;
+        if (awaiter?.ContainingNamespace?.ToDisplayString() != "System.Runtime.CompilerServices")
+        {
+            return false;
+        }
+
+        var generic = awaiter.MetadataName is "TaskAwaiter`1" or "ValueTaskAwaiter`1"
+            ? awaiter
+            : awaiter.ContainingType is { MetadataName: "ConfiguredTaskAwaitable`1" or "ConfiguredValueTaskAwaitable`1" } configured
+                ? configured
+                : null;
+
+        return generic is not null && FunctionalTypeInspector.IsAnyLanguageExtType(generic.TypeArguments[0]);
+    }
 
     /// <summary>
-    /// True for <c>task.ConfigureAwait(…)</c> on a task of a LanguageExt type: a ConfiguredTaskAwaitable or
-    /// ConfiguredValueTaskAwaitable whose result is a LanguageExt type.
+    /// For <c>x.GetAwaiter().GetResult()</c> the <c>x</c>, and for <c>x?.GetAwaiter().GetResult()</c> the <c>x</c> of the
+    /// <c>?.</c>; for an awaiter held in a variable, nothing.
     /// </summary>
-    private static bool IsConfiguredTaskOfLanguageExtType(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
-        semanticModel.GetTypeInfo(expression, cancellationToken).Type is INamedTypeSymbol
+    private static ExpressionSyntax? AwaiterReceiver(ExpressionSyntax? receiver) =>
+        receiver switch
         {
-            MetadataName: "ConfiguredTaskAwaitable`1" or "ConfiguredValueTaskAwaitable`1",
-            ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } },
-        } configured
-        && FunctionalTypeInspector.IsAnyLanguageExtType(configured.TypeArguments[0]);
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter } =>
+                getAwaiter.Expression,
+            InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } binding } =>
+                ConditionalReceiver(binding),
+            _ => null,
+        };
+
+    /// <summary>Where <c>.GetAwaiter()</c> starts when <paramref name="receiver"/> is that call: its dot.</summary>
+    private static int? GetAwaiterStart(ExpressionSyntax? receiver) =>
+        receiver switch
+        {
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter } =>
+                getAwaiter.OperatorToken.SpanStart,
+            InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } binding } =>
+                binding.SpanStart,
+            _ => null,
+        };
+
+    /// <summary>For the binding <c>.Result</c> in <c>t?.Result</c>, the <c>t</c>.</summary>
+    private static ExpressionSyntax? ConditionalReceiver(MemberBindingExpressionSyntax binding)
+    {
+        foreach (var conditional in binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>())
+        {
+            if (conditional.OperatorToken.Span.End == binding.SpanStart)
+            {
+                return conditional.Expression;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary><c>Result</c> in <c>{ Result: … }</c> or <c>{ Result.IsSome: … }</c>.</summary>
+    private static SimpleNameSyntax? FirstPatternName(SubpatternSyntax subpattern)
+    {
+        ExpressionSyntax? expression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+        while (expression is MemberAccessExpressionSyntax memberAccess)
+        {
+            expression = memberAccess.Expression;
+        }
+
+        return expression as SimpleNameSyntax;
+    }
+
+    /// <summary>
+    /// The blocking part only: from the dot of <c>.Result</c>, <c>.Wait(…)</c> or <c>.GetAwaiter()</c> (for
+    /// <c>.GetAwaiter().GetResult()</c>) to the end of the access or call. A property pattern's <c>Result</c> is the
+    /// name alone.
+    /// </summary>
+    private static Location Location(SyntaxNode node, SimpleNameSyntax name, ExpressionSyntax? receiver)
+    {
+        if (node is SubpatternSyntax)
+        {
+            return name.GetLocation();
+        }
+
+        var dot = node is MemberAccessExpressionSyntax memberAccess ? memberAccess.OperatorToken.SpanStart : node.SpanStart;
+        var start = name.Identifier.ValueText == "GetResult" ? GetAwaiterStart(receiver) ?? dot : dot;
+        var end = node.Parent is InvocationExpressionSyntax invocation && invocation.Expression == node
+            ? invocation.Span.End
+            : node.Span.End;
+
+        return Microsoft.CodeAnalysis.Location.Create(node.SyntaxTree, TextSpan.FromBounds(start, end));
+    }
+
+    private static bool IsInsideNameof(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        node.Ancestors().OfType<InvocationExpressionSyntax>().Any(invocation =>
+            invocation.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is null);
+
+    private static bool IsInsideExpressionTree(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        node.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().Any(lambda =>
+            semanticModel.GetTypeInfo(lambda, cancellationToken).ConvertedType is INamedTypeSymbol converted
+            && IsExpressionType(converted));
+
+    private static bool IsExpressionType(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.Name is "Expression" or "LambdaExpression"
+                && current.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True for the first parameter of a lambda passed to <c>Task.ContinueWith</c>: the antecedent task, which has
+    /// finished by the time the callback runs, so reading its result doesn't block.
+    /// </summary>
+    private static bool IsContinueWithAntecedent(ExpressionSyntax? receiver, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        if (receiver is null || semanticModel.GetSymbolInfo(receiver, cancellationToken).Symbol is not IParameterSymbol { Ordinal: 0 } parameter
+            || parameter.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } lambdaSymbol)
+        {
+            return false;
+        }
+
+        var lambda = lambdaSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken);
+        var argument = lambda?.Parent;
+        while (argument is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        {
+            argument = argument.Parent;
+        }
+
+        return argument is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation }
+            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol { Name: "ContinueWith" } continueWith
+            && continueWith.ContainingType is { Name: "Task" } task
+            && task.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+    }
 }

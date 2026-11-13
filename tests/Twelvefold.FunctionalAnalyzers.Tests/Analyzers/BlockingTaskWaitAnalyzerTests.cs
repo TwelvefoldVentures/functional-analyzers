@@ -23,7 +23,7 @@ public class Sample
 {
     public async Task<Either<Error, int>> RunAsync(Task<Either<Error, int>> input)
     {
-        return [|input.Result|];
+        return input[|.Result|];
     }
 }";
 
@@ -39,7 +39,7 @@ public class Sample
 {
     public Option<int> Run(ValueTask<Option<int>> input)
     {
-        return [|input.Result|];
+        return input[|.Result|];
     }
 }";
 
@@ -55,7 +55,7 @@ public class Sample
 {
     public Fin<int> Run(Task<Fin<int>> input)
     {
-        return [|input.GetAwaiter().GetResult()|];
+        return input[|.GetAwaiter().GetResult()|];
     }
 }";
 
@@ -103,7 +103,7 @@ public class Sample
 {
     public async Task<Either<Error, int>> RunAsync(Task<Either<Error, int>> input)
     {
-        return [|input.Result|];
+        return input[|.Result|];
     }
 }";
 
@@ -128,7 +128,7 @@ public class Sample
 {
     public async Task RunAsync(Task<Option<int>> input)
     {
-        [|input.Wait();|]
+        input[|.Wait()|];
     }
 }";
 
@@ -153,7 +153,7 @@ public class Sample
 {
     public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
     {
-        return [|input.GetAwaiter().GetResult()|];
+        return input[|.GetAwaiter().GetResult()|];
     }
 }";
 
@@ -178,7 +178,7 @@ public class Sample
 {
     public Option<int> Run(Task<Option<int>> input)
     {
-        return [|input.Result|];
+        return input[|.Result|];
     }
 }";
 
@@ -211,7 +211,7 @@ public class Sample
 {
     public async Task<bool> RunAsync(Task<Either<Error, int>> input)
     {
-        return [|input.Result|].IsRight;
+        return input[|.Result|].IsRight;
     }
 }";
 
@@ -236,7 +236,7 @@ public class Sample
 {
     public async Task<int> RunAsync(Task<Option<int>> input)
     {
-        return [|input.GetAwaiter().GetResult()|].IfNone(0);
+        return input[|.GetAwaiter().GetResult()|].IfNone(0);
     }
 }";
 
@@ -262,7 +262,7 @@ public class Sample
 {
     public async Task<bool> RunAsync(Task<Option<int>> input)
     {
-        return [|input.Wait(1000)|];
+        return input[|.Wait(1000)|];
     }
 }";
 
@@ -284,7 +284,7 @@ public class Sample
 {
     public async Task<Option<int>?> RunAsync(Holder holder)
     {
-        return holder?[|.Task.Result|];
+        return holder?.Task[|.Result|];
     }
 }";
 
@@ -294,9 +294,9 @@ public class Sample
 
     // C# forbids await in some places inside an async method; the fix must not emit it there.
     [Theory]
-    [InlineData("lock (gate) { value = [|input.Result|]; }")]
-    [InlineData("try { } catch (System.Exception) when ([|input.Result|].IsSome) { value = default; }")]
-    [InlineData("value = (from a in new[] { 1 } from b in new[] { [|input.Result|] } select b).First();")]
+    [InlineData("lock (gate) { value = input[|.Result|]; }")]
+    [InlineData("try { } catch (System.Exception) when (input[|.Result|].IsSome) { value = default; }")]
+    [InlineData("value = (from a in new[] { 1 } from b in new[] { input[|.Result|] } select b).First();")]
     public async Task NoCodeFixWhereAwaitIsNotAllowed(string statement)
     {
         var source = "using System.Linq;\n" + Usings + @"
@@ -327,7 +327,7 @@ public class Sample
 {
     public async Task<string> RunAsync(Task<Error> input)
     {
-        return [|input.Result|]?.Message;
+        return input[|.Result|]?.Message;
     }
 }";
 
@@ -352,7 +352,7 @@ public class Sample
 {
     public async Task<Error> RunAsync(Task<Error> input)
     {
-        return [|input.Result|]!;
+        return input[|.Result|]!;
     }
 }";
 
@@ -382,7 +382,7 @@ public class Sample
 {
     public async Task<Option<int>?> RunAsync(Holder holder)
     {
-        return holder?[|.GetTask().GetAwaiter().GetResult()|];
+        return holder?.GetTask()[|.GetAwaiter().GetResult()|];
     }
 }";
 
@@ -404,7 +404,7 @@ public class Sample
 {
     public async Task<Option<int>?> RunAsync(Holder holder)
     {
-        return holder?[|.Task!.Result|];
+        return holder?.Task![|.Result|];
     }
 }";
 
@@ -422,7 +422,7 @@ public class Sample
 {
     " + methodDeclaration + @"(Task<Option<int>> input)
     {
-        return [|input.Result|];
+        return input[|.Result|];
     }
 }";
 
@@ -432,8 +432,8 @@ public class Sample
 
     // An unsafe context is lexical: it carries into lambdas and local functions nested in it (CS4004).
     [Theory]
-    [InlineData("public void Run(Task<Option<int>> input) { unsafe { System.Func<Task<Option<int>>> f = async () => [|input.Result|]; } }")]
-    [InlineData("public unsafe void Run(Task<Option<int>> input) { async Task<Option<int>> Local() => [|input.Result|]; }")]
+    [InlineData("public void Run(Task<Option<int>> input) { unsafe { System.Func<Task<Option<int>>> f = async () => input[|.Result|]; } }")]
+    [InlineData("public unsafe void Run(Task<Option<int>> input) { async Task<Option<int>> Local() => input[|.Result|]; }")]
     public async Task NoCodeFixInFunctionNestedInUnsafeContext(string member)
     {
         var source = Usings + @"
@@ -454,7 +454,7 @@ public class Sample
 {
     public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
     {
-        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+        return input.ConfigureAwait(false)[|.GetAwaiter().GetResult()|];
     }
 }";
 
@@ -479,7 +479,7 @@ public class Sample
 {
     public Option<int> Run(ValueTask<Option<int>> input)
     {
-        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+        return input.ConfigureAwait(false)[|.GetAwaiter().GetResult()|];
     }
 }";
 
@@ -515,7 +515,7 @@ public class Sample
     public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
     {
         Span<int> span = stackalloc int[1];
-        var result = [|input.Result|];
+        var result = input[|.Result|];
         span[0] = 1;
         return result;
     }
@@ -533,7 +533,7 @@ public class Sample
 {
     public async Task<bool> RunAsync(ValueTask<Option<int>> input)
     {
-        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|].IsSome;
+        return input.ConfigureAwait(false)[|.GetAwaiter().GetResult()|].IsSome;
     }
 }";
 
@@ -553,11 +553,11 @@ public class Sample
     // A ref local or a ref return can't be kept across an await either (CS9217, CS8178), and like CS4007 the
     // compiler only reports it while emitting.
     [Theory]
-    [InlineData("ref var slot = ref _items[0]; slot = [|input.Result|]; System.Console.WriteLine(slot);")]
-    [InlineData("ref readonly var first = ref _items[0]; var value = [|input.Result|]; System.Console.WriteLine(first);")]
-    [InlineData("Slot() = [|input.Result|];")]
-    [InlineData("this[0] = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];")]
-    [InlineData("Store(ref Slot(), [|input.Result|]);")]
+    [InlineData("ref var slot = ref _items[0]; slot = input[|.Result|]; System.Console.WriteLine(slot);")]
+    [InlineData("ref readonly var first = ref _items[0]; var value = input[|.Result|]; System.Console.WriteLine(first);")]
+    [InlineData("Slot() = input[|.Result|];")]
+    [InlineData("this[0] = input.ConfigureAwait(false)[|.GetAwaiter().GetResult()|];")]
+    [InlineData("Store(ref Slot(), input[|.Result|]);")]
     public async Task NoCodeFixWhenReferenceIsHeldAcrossTheAwait(string statement)
     {
         var source = Usings + @"
@@ -595,7 +595,7 @@ public class Sample
 
     public async Task RunAsync(Task<Option<int>> input)
     {
-        Store(ref _items[0], [|input.Result|]);
+        Store(ref _items[0], input[|.Result|]);
     }
 }";
 
@@ -639,7 +639,7 @@ public class Sample
     {
         foreach (var item in items)
         {
-            var value = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+            var value = input.ConfigureAwait(false)[|.GetAwaiter().GetResult()|];
             System.Console.WriteLine(item);
         }
     }
@@ -659,7 +659,7 @@ public class Sample
 await Task.Yield();
 Task<Option<int>> input = Task.FromResult(Option<int>.None);
 Span<int> span = stackalloc int[1];
-var result = [|input.Result|];
+var result = input[|.Result|];
 span[0] = 1;
 Console.WriteLine(result);
 ";
@@ -682,7 +682,7 @@ public class Sample
     {
         builder.Append($""count: {builder.Length}"");
         Func<int> length = () => ""abc"".AsSpan().Length;
-        return [|input.Result|].IsSome ? length() : 0;
+        return input[|.Result|].IsSome ? length() : 0;
     }
 }";
 
@@ -720,7 +720,7 @@ public class Sample
 }";
 
         ArgumentNullException.ThrowIfNull(statement);
-        var source = template.Replace("STATEMENT", statement.Replace("{0}", "{[|input.Result|]}", StringComparison.Ordinal), StringComparison.Ordinal);
+        var source = template.Replace("STATEMENT", statement.Replace("{0}", "{input[|.Result|]}", StringComparison.Ordinal), StringComparison.Ordinal);
         var fixedSource = template.Replace("STATEMENT", statement.Replace("{0}", "{await input}", StringComparison.Ordinal), StringComparison.Ordinal);
 
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
@@ -747,7 +747,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.Result|];
+            var value = input[|.Result|];
             return ""ok"";
         }
         catch (AggregateException ex)
@@ -766,7 +766,7 @@ public class Sample
     {
         try
         {
-            [|input.Wait();|]
+            input[|.Wait()|];
             return ""ok"";
         }
         catch (Exception ex) when (ex.InnerException is InvalidOperationException)
@@ -785,7 +785,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.Result|];
+            var value = input[|.Result|];
             return ""ok"";
         }
         catch (Exception ex)
@@ -808,7 +808,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.Result|];
+            var value = input[|.Result|];
             return ""ok"";
         }
         " + catchClause + @"
@@ -828,7 +828,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.Result|];
+            var value = input[|.Result|];
             return ""ok"";
         }
         " + catchClause + @"
@@ -847,7 +847,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.Result|];
+            var value = input[|.Result|];
             return ""ok"";
         }
         " + catchClause + @"
@@ -877,7 +877,7 @@ public class Sample
     {
         try
         {
-            var value = [|input.GetAwaiter().GetResult()|];
+            var value = input[|.GetAwaiter().GetResult()|];
             return ""ok"";
         }
         catch (AggregateException ex)
@@ -922,7 +922,7 @@ public class Sample
     public async Task<int> RunAsync(Task<Option<int>> input)
     {
         " + takeLock + @"
-        var value = [|input.Result|];
+        var value = input[|.Result|];
         return value.IfNone(0);
     }
 }");
@@ -938,7 +938,7 @@ public class Sample
     public async Task<int> RunAsync(Task<Option<int>> input)
     {
         Action take = () => Monitor.Enter(Gate);
-        var value = [|input.Result|];
+        var value = input[|.Result|];
         return value.IfNone(0);
     }
 }",
@@ -964,8 +964,145 @@ public class Sample
     public async Task<Option<int>> RunAsync(Task<Option<int>> input, bool c)
     {
         Option<int> a = default, b = default;
-        (c ? ref a : ref b) = [|input.Result|];
+        (c ? ref a : ref b) = input[|.Result|];
         return a;
+    }
+}");
+
+    private static Task VerifyDiagnosticAsync(string source) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyDiagnosticAsync(source, allowedCompilerDiagnostics: "CS1998");
+
+    private static Task VerifyNoDiagnosticAsync(string source) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoDiagnosticAsync(source, allowedCompilerDiagnostics: "CS1998");
+
+    // BS-FN-001 / BS-RS-004: nameof only names the property; nothing runs.
+    [Fact]
+    public Task DoesNotReportInsideNameof() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public string Name(Task<Option<int>> input) => nameof(input.Result);
+}");
+
+    // BS-FN-004: only Task.Wait blocks; a user method named Wait doesn't.
+    [Fact]
+    public Task DoesNotReportUserMethodNamedWait() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public static class Extensions
+{
+    public static void Wait(this Task<Option<int>> task, bool cancel) { }
+}
+
+public class Sample
+{
+    public void Run(Task<Option<int>> input) => input.Wait(cancel: true);
+}");
+
+    // D1 (BS-FN-002): a ContinueWith callback's own task has already finished.
+    [Fact]
+    public Task DoesNotReportContinueWithAntecedent() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Task<bool> Run(Task<Option<int>> input) =>
+        input.ContinueWith(done => done.Result.IsSome);
+}");
+
+    [Fact]
+    public Task ReportsOtherTaskInsideContinueWith() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Task<bool> Run(Task<Option<int>> input, Task<Option<int>> other) =>
+        input.ContinueWith(done => other[|.Result|].IsSome);
+}");
+
+    // D2 (BS-RS-007): an expression tree describes the call; it never runs it (Moq's Setup, for example).
+    [Fact]
+    public Task DoesNotReportInsideExpressionTree() =>
+        VerifyNoDiagnosticAsync("using System;\nusing System.Linq.Expressions;\n" + Usings + @"
+public class Sample
+{
+    public Expression<Func<Task<Option<int>>, Option<int>>> Describe() => task => task.Result;
+}");
+
+    // BS-FN-005: ?. blocks the same way.
+    [Fact]
+    public Task ReportsNullConditionalBlocking() =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Option<int>? Result(Task<Option<int>>? input) => input?[|.Result|];
+
+    public void Wait(Task<Option<int>>? input) => input?[|.Wait()|];
+
+    public Option<int>? GetResult(Task<Option<int>>? input) => input?[|.GetAwaiter().GetResult()|];
+}");
+
+    // BS-RS-008: a property pattern reads Result too.
+    [Fact]
+    public Task ReportsResultInPropertyPattern() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public bool Extended(Task<Option<int>> input) => input is { [|Result|].IsSome: true };
+
+    public bool Nested(Task<Option<int>> input) => input is { [|Result|]: { IsSome: true } };
+}");
+
+    // BS-FN-009: a nullable LanguageExt struct is still a LanguageExt result.
+    [Fact]
+    public Task ReportsTaskOfNullableLanguageExtStruct() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Option<int>? Run(Task<Option<int>?> input) => input[|.Result|];
+}");
+
+    // Matching the symbol, not the receiver's declared type: a Task subclass blocks the same way.
+    [Fact]
+    public Task ReportsResultOnTaskSubclass() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class LoadTask : Task<Option<int>>
+{
+    public LoadTask() : base(() => Option<int>.None) { }
+}
+
+public class Sample
+{
+    public Option<int> Run(LoadTask input) => input[|.Result|];
+}");
+
+    // BS-UX-004: only the blocking part is underlined, not the receiver.
+    [Fact]
+    public Task ReportsOnlyTheBlockingPartOfAMultiLineReceiver() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Option<int> Run() =>
+        Task.Run(() =>
+        {
+            return Option<int>.None;
+        })[|.Result|];
+}");
+
+    // PR #9 review: a Mutex can hide behind a WaitHandle variable, and WaitAll/WaitAny can take one.
+    [Theory]
+    [InlineData("WaitHandle handle = new Mutex(); handle.WaitOne();")]
+    [InlineData("WaitHandle.WaitAll(new WaitHandle[] { new Mutex() });")]
+    [InlineData("WaitHandle.WaitAny(new WaitHandle[] { new Mutex() });")]
+    public Task NoCodeFixWhenAWaitHandleMayBeAMutex(string takeLock) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + takeLock + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
     }
 }");
 }

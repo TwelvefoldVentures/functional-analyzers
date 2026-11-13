@@ -32,7 +32,7 @@ internal static class FunctionalTypeInspector
     };
 
     public static bool IsFunctionalType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { IsGenericType: true } named
+        UnwrapNullable(type) is INamedTypeSymbol { IsGenericType: true } named
         && IsInLanguageExtNamespace(named)
         && FunctionalTypeNames.Contains(named.ConstructedFrom.MetadataName);
 
@@ -50,9 +50,7 @@ internal static class FunctionalTypeInspector
     /// <summary>True for any type declared in the LanguageExt namespace or below.</summary>
     public static bool IsAnyLanguageExtType(ITypeSymbol? type)
     {
-        var ns = type?.ContainingNamespace?.ToDisplayString();
-        return ns is not null
-            && (ns == LanguageExtNamespace || ns.StartsWith(LanguageExtNamespace + ".", System.StringComparison.Ordinal));
+        return IsInLanguageExtNamespaceOrBelow(UnwrapNullable(type));
     }
 
     /// <summary>A functional type, or a Task/ValueTask of one.</summary>
@@ -89,8 +87,25 @@ internal static class FunctionalTypeInspector
             _ => null,
         };
 
+    /// <summary>True when <paramref name="ns"/> is <paramref name="root"/> or a namespace below it: "LanguageExt.Common" is under "LanguageExt", "LanguageExtras" isn't.</summary>
+    public static bool IsNamespaceOrBelow(string? ns, string root) =>
+        ns is not null && (ns == root || ns.StartsWith(root + ".", System.StringComparison.Ordinal));
+
+    public static bool IsInLanguageExtNamespaceOrBelow(ISymbol? symbol) =>
+        IsNamespaceOrBelow(symbol?.ContainingNamespace?.ToDisplayString(), LanguageExtNamespace);
+
+    /// <summary>
+    /// <c>T</c> for <c>Nullable&lt;T&gt;</c> (<c>Option&lt;int&gt;?</c>), otherwise the type itself. LanguageExt's types
+    /// are structs or classes depending on the version (Either is a struct in v4 and a class in v5), so a nullable one
+    /// must be recognized either way.
+    /// </summary>
+    public static ITypeSymbol? UnwrapNullable(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? nullable.TypeArguments[0]
+            : type;
+
     private static bool IsLanguageExtType(ITypeSymbol? type, string metadataName) =>
-        type is INamedTypeSymbol { IsGenericType: true } named
+        UnwrapNullable(type) is INamedTypeSymbol { IsGenericType: true } named
         && IsInLanguageExtNamespace(named)
         && named.ConstructedFrom.MetadataName == metadataName;
 

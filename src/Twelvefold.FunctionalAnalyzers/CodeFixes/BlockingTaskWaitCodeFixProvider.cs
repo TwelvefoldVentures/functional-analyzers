@@ -177,7 +177,8 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// True when the function calls a lock API whose release must happen on the thread that took the lock:
-    /// Monitor, Mutex, ReaderWriterLock, ReaderWriterLockSlim, SpinLock and System.Threading.Lock. The compiler only
+    /// Monitor, Mutex (also through a WaitHandle, WaitAll or WaitAny), ReaderWriterLock, ReaderWriterLockSlim,
+    /// SpinLock and System.Threading.Lock. The compiler only
     /// rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
     /// </summary>
     private static bool TakesThreadAffineLock(IReadOnlyList<SyntaxNode> functionNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
@@ -201,14 +202,20 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 case "System.Threading.ReaderWriterLock":
                     return name.StartsWith("Acquire", StringComparison.Ordinal) || name is "UpgradeToWriterLock" or "RestoreLock";
                 case "System.Threading.WaitHandle":
-                    // WaitOne is declared on WaitHandle; only a Mutex is owned by a thread.
-                    return name == "WaitOne"
-                        && invocation.Expression is MemberAccessExpressionSyntax memberAccess
-                        && IsMutex(semanticModel.GetTypeInfo(memberAccess.Expression, cancellationToken).Type);
+                    // Only a Mutex is owned by a thread. WaitOne is declared on WaitHandle, so the receiver's static
+                    // type decides: a Mutex, or a plain WaitHandle that may hold one. WaitAll, WaitAny and
+                    // SignalAndWait can acquire a Mutex among their handles.
+                    return name is "WaitAll" or "WaitAny" or "SignalAndWait"
+                        || (name == "WaitOne"
+                            && invocation.Expression is MemberAccessExpressionSyntax memberAccess
+                            && MayBeMutex(semanticModel.GetTypeInfo(memberAccess.Expression, cancellationToken).Type));
                 default:
                     return false;
             }
         });
+
+    private static bool MayBeMutex(ITypeSymbol? type) =>
+        type?.ToDisplayString() == "System.Threading.WaitHandle" || IsMutex(type);
 
     private static bool IsMutex(ITypeSymbol? type)
     {
