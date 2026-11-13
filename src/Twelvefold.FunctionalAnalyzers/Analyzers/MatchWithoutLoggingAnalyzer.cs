@@ -42,7 +42,16 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         var arguments = invocation.ArgumentList.Arguments;
         foreach (var argument in arguments)
         {
-            if (argument.Expression is not LambdaExpressionSyntax lambda)
+            // Left: (e => …) and Left: (Func<…>)(e => …) pass a lambda too.
+            var expression = argument.Expression;
+            while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+            {
+                expression = expression is ParenthesizedExpressionSyntax parenthesized
+                    ? parenthesized.Expression
+                    : ((CastExpressionSyntax)expression).Expression;
+            }
+
+            if (expression is not LambdaExpressionSyntax lambda)
             {
                 continue;
             }
@@ -63,7 +72,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     {
         offendingExpression = null;
 
-        var returnExpressions = GetReturnExpressions(lambda).ToList();
+        var returnExpressions = GetReturnExpressions(lambda).SelectMany(ReturnedValues).ToList();
         if (returnExpressions.Count == 0)
         {
             return false;
@@ -109,27 +118,36 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IsLeftExpression(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        if (expression is InvocationExpressionSyntax invocation)
+    /// <summary>
+    /// The values an expression can return, looking through parentheses, casts and the branches of <c>?:</c> and
+    /// <c>switch</c> expressions: in <c>c ? Left(e) : Right(0)</c>, both calls.
+    /// </summary>
+    private static IEnumerable<ExpressionSyntax> ReturnedValues(ExpressionSyntax expression) =>
+        expression switch
         {
-            var methodSymbol = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
-            if (methodSymbol is null)
-            {
-                return false;
-            }
+            ParenthesizedExpressionSyntax parenthesized => ReturnedValues(parenthesized.Expression),
+            CastExpressionSyntax cast => ReturnedValues(cast.Expression),
+            ConditionalExpressionSyntax conditional => ReturnedValues(conditional.WhenTrue).Concat(ReturnedValues(conditional.WhenFalse)),
+            SwitchExpressionSyntax switchExpression => switchExpression.Arms.SelectMany(arm => ReturnedValues(arm.Expression)),
+            _ => new[] { expression },
+        };
 
-            if (!string.Equals(methodSymbol.Name, "Left", StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            var containingNamespace = methodSymbol.ContainingNamespace?.ToDisplayString();
-            return containingNamespace is not null && containingNamespace.StartsWith("LanguageExt", StringComparison.Ordinal);
-        }
-
-        return false;
-    }
+    /// <summary>
+    /// A LanguageExt Left: a call to a method named Left declared in LanguageExt or a namespace below it
+    /// (<c>Prelude.Left</c>, v4's <c>Either&lt;L, R&gt;.Left</c>, v5's <c>Either.Left</c>), or v5's
+    /// <c>new Either&lt;L, R&gt;.Left(…)</c>, a nested type.
+    /// </summary>
+    private static bool IsLeftExpression(ExpressionSyntax expression, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        expression switch
+        {
+            InvocationExpressionSyntax invocation =>
+                semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol { Name: "Left" } method
+                && FunctionalTypeInspector.IsInLanguageExtNamespaceOrBelow(method),
+            ObjectCreationExpressionSyntax creation =>
+                semanticModel.GetTypeInfo(creation, cancellationToken).Type is INamedTypeSymbol { Name: "Left" } type
+                && FunctionalTypeInspector.IsInLanguageExtNamespaceOrBelow(type),
+            _ => false,
+        };
 
     private static bool HasLogging(LambdaExpressionSyntax lambda, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
@@ -162,7 +180,6 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        var namespaceName = containingType.ContainingNamespace?.ToDisplayString();
-        return namespaceName is not null && namespaceName.StartsWith("Microsoft.Extensions.Logging", StringComparison.Ordinal);
+        return FunctionalTypeInspector.IsNamespaceOrBelow(containingType.ContainingNamespace?.ToDisplayString(), "Microsoft.Extensions.Logging");
     }
 }

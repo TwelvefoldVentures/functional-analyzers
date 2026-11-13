@@ -974,4 +974,133 @@ public class C
             },
             Right: value => LanguageExt.Prelude.Right<string, int>(value));
 }");
+
+    // BS-FN-003: a namespace that only starts with "LanguageExt" isn't LanguageExt.
+    [Fact]
+    public Task DoesNotReportLeftFromLookalikeNamespace() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+namespace LanguageExtras
+{
+    public static class Helpers
+    {
+        public static Either<Error, int> Left(Error e) => Prelude.Right<Error, int>(0);
+    }
+}
+
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => LanguageExtras.Helpers.Left(e),
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FN-003: the same boundary for logging: a LogWarning from Microsoft.Extensions.LoggingFake isn't logging.
+    [Fact]
+    public Task LoggingFromLookalikeNamespaceDoesNotCount() =>
+        VerifyDiagnosticAsync(Usings + @"
+namespace Microsoft.Extensions.LoggingFake
+{
+    public static class Fake
+    {
+        public static void LogWarning(string message) { }
+    }
+}
+
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                Microsoft.Extensions.LoggingFake.Fake.LogWarning(""x"");
+                return [|Prelude.Left<Error, int>(e)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FN-006 / BS-UX-003: a Left returned through ?:, switch, parentheses or a cast is still returned.
+    [Theory]
+    [InlineData("e => e.Code > 0 ? [|Prelude.Left<Error, int>(e)|] : Prelude.Right<Error, int>(0)")]
+    [InlineData("e => e.Code switch { 1 => [|Prelude.Left<Error, int>(e)|], _ => Prelude.Right<Error, int>(0) }")]
+    [InlineData("e => ([|Prelude.Left<Error, int>(e)|])")]
+    [InlineData("e => (Either<Error, int>)[|Prelude.Left<Error, int>(e)|]")]
+    [InlineData("e => { return e.Code > 0 ? [|Prelude.Left<Error, int>(e)|] : Prelude.Right<Error, int>(0); }")]
+    [InlineData("(e => [|Prelude.Left<Error, int>(e)|])")]
+    [InlineData("(System.Func<Error, Either<Error, int>>)(e => [|Prelude.Left<Error, int>(e)|])")]
+    public Task ReportsLeftReturnedThroughAnExpression(string handler) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A log line before a ?: would also run when the Right branch is taken, so the fix stays out.
+    [Fact]
+    public Task NoCodeFixWhenLeftIsOneBranchOfTheResult() =>
+        VerifyNoFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => e.Code > 0 ? [|Prelude.Left<Error, int>(e)|] : Prelude.Right<Error, int>(0),
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // Parentheses around the Left are fine: it is still the whole result.
+    [Fact]
+    public Task CodeFixWhenLeftIsParenthesized() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => ([|Prelude.Left<Error, int>(e)|]),
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return (Prelude.Left<Error, int>(e));
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A parenthesized lambda passed as Left: is still the failure handler, so its parameter is logged.
+    [Fact]
+    public Task CodeFixLogsParameterOfParenthesizedFailureHandler() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: (e => [|Prelude.Left<Error, int>(e)|]),
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: (e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            }),
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+#if LANGUAGEEXT_V5
+    // BS-FN-007: in v5, Either<L, R>.Left is a nested type; constructing it returns a Left.
+    [Fact]
+    public Task ReportsConstructedV5Left() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|new Either<Error, int>.Left(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+#endif
 }

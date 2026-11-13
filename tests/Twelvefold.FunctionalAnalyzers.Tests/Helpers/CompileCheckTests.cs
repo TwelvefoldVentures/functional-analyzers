@@ -44,4 +44,27 @@ public class CompileCheckTests
 
         Assert.True(await CompileCheck.AddsErrorsAsync(document, changed, TestContext.Current.CancellationToken));
     }
+
+    // PR #9 review: a warning raised to an error in .editorconfig is an error for the check too. The reparsed tree
+    // must not lose the per-file severities, which the compilation keys by tree.
+    [Fact]
+    public async Task CountsWarningsRaisedToErrorsByEditorConfig()
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject("Test", LanguageNames.CSharp)
+            .WithMetadataReferences(new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) });
+        project = project.AddAnalyzerConfigDocument(
+            ".editorconfig",
+            Microsoft.CodeAnalysis.Text.SourceText.From("root = true\n[*.cs]\ndotnet_diagnostic.CS0168.severity = error\n"),
+            filePath: "/src/.editorconfig").Project;
+        var document = project.AddDocument("Test.cs", "public class C { public void M() { } }", filePath: "/src/Test.cs");
+
+        var root = (await document.GetSyntaxRootAsync(TestContext.Current.CancellationToken))!;
+        var method = root.DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
+        var changed = document.WithSyntaxRoot(root.ReplaceNode(
+            method.Body!,
+            SyntaxFactory.Block(SyntaxFactory.ParseStatement("int unused;"))));
+
+        Assert.True(await CompileCheck.AddsErrorsAsync(document, changed, TestContext.Current.CancellationToken));
+    }
 }

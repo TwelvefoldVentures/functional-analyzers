@@ -16,13 +16,14 @@ public class TestMethodNamingAnalyzerTests
     private const string FrameworkStubs = @"
 namespace Xunit
 {
-    public sealed class FactAttribute : System.Attribute { }
-    public sealed class TheoryAttribute : System.Attribute { }
+    public class FactAttribute : System.Attribute { }
+    public class TheoryAttribute : FactAttribute { }
 }
 namespace NUnit.Framework
 {
     public sealed class TestAttribute : System.Attribute { }
-    public sealed class TestCaseAttribute : System.Attribute { }
+    public sealed class TestCaseAttribute : System.Attribute { public TestCaseAttribute(params object[] arguments) { } }
+    public sealed class TestCaseAttribute<T> : System.Attribute { public TestCaseAttribute(params object[] arguments) { } }
 }
 namespace Microsoft.VisualStudio.TestTools.UnitTesting
 {
@@ -144,4 +145,41 @@ public class SampleTests
     [Xunit.Fact]
     public void {expected}() {{ }}
 }}");
+
+    // BS-FN-008: NUnit's generic TestCase<T>.
+    [Fact]
+    public Task ReportsGenericTestCase() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyDiagnosticAsync(TestClass("NUnit.Framework.TestCase<int>(1)", "Parses_Number"));
+
+    // BS-FN-010: attributes derived from a test attribute ([SkippableFact] and the like) mark tests too.
+    [Fact]
+    public Task ReportsAttributeDerivedFromFact() =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyDiagnosticAsync(FrameworkStubs + @"
+public class SkippableFactAttribute : Xunit.FactAttribute { }
+
+public class SampleTests
+{
+    [SkippableFact]
+    public void [|Parses_Number|]() { }
+}");
+
+    // BS-FN-011: the message names the method without its verbatim @.
+    [Fact]
+    public async Task MessageNamesMethodWithoutVerbatimPrefix()
+    {
+        var diagnostics = await DiagnosticRunner.GetDiagnosticsAsync(
+            new TestMethodNamingAnalyzer(),
+            FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void @Verbatim_Name() { }
+}",
+            enable: "TFT001");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("'Verbatim_Name'", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
 }
