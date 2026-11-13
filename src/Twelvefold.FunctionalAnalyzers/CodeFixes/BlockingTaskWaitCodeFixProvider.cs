@@ -55,9 +55,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (UsesRefStruct(blockingCall, semanticModel, context.CancellationToken))
+        if (UsesReferences(blockingCall, semanticModel, context.CancellationToken))
         {
-            return; // a Span live across the new await is CS4007, which only shows up at emit (see CompileCheck)
+            return; // a Span, ref local or ref return live across the new await only fails at emit (see CompileCheck)
         }
 
         var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
@@ -98,11 +98,13 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         };
 
     /// <summary>
-    /// True when the function around <paramref name="node"/> uses a ref struct (Span and the like) anywhere.
-    /// The compiler only rejects a ref struct that is live across an await (CS4007) during emit, which
-    /// <see cref="CompileCheck"/> can't see, so the fix stays out of any function that uses one.
+    /// True when the function around <paramref name="node"/> holds anything by reference: a ref struct (Span and
+    /// the like), a <c>ref</c> or <c>ref readonly</c> local, or a call, property or indexer that returns by ref.
+    /// None of these can be kept across an await (CS4007, CS9217, CS8178), and the compiler only reports that
+    /// while emitting, which <see cref="CompileCheck"/> can't see. Rather than work out what is live across the
+    /// new await, the fix stays out of any function that uses one.
     /// </summary>
-    private static bool UsesRefStruct(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
+    private static bool UsesReferences(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
         var function = node.Ancestors().FirstOrDefault(ancestor => ancestor
             is AnonymousFunctionExpressionSyntax
@@ -112,8 +114,23 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
         return function is not null && function.DescendantNodes().OfType<ExpressionSyntax>().Any(expression =>
         {
+            if (expression is RefTypeSyntax)
+            {
+                return true; // ref var x = ref …, ref readonly var x = …, foreach (ref var x in …)
+            }
+
             var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
-            return typeInfo.Type?.IsRefLikeType == true || typeInfo.ConvertedType?.IsRefLikeType == true;
+            if (typeInfo.Type?.IsRefLikeType == true || typeInfo.ConvertedType?.IsRefLikeType == true)
+            {
+                return true;
+            }
+
+            return semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol switch
+            {
+                IMethodSymbol method => method.ReturnsByRef || method.ReturnsByRefReadonly,
+                IPropertySymbol property => property.ReturnsByRef || property.ReturnsByRefReadonly,
+                _ => false,
+            };
         });
     }
 

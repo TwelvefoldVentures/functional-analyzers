@@ -549,4 +549,70 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    // A ref local or a ref return can't be kept across an await either (CS9217, CS8178), and like CS4007 the
+    // compiler only reports it while emitting.
+    [Theory]
+    [InlineData("ref var slot = ref _items[0]; slot = [|input.Result|]; System.Console.WriteLine(slot);")]
+    [InlineData("ref readonly var first = ref _items[0]; var value = [|input.Result|]; System.Console.WriteLine(first);")]
+    [InlineData("Slot() = [|input.Result|];")]
+    [InlineData("this[0] = [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];")]
+    [InlineData("Store(ref Slot(), [|input.Result|]);")]
+    public async Task NoCodeFixWhenReferenceIsHeldAcrossTheAwait(string statement)
+    {
+        var source = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+    private Option<int> _slot;
+
+    private ref Option<int> Slot() => ref _slot;
+
+    private ref Option<int> this[int index] => ref _items[index];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        " + statement + @"
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, null, "CS1998", "CS0219").ConfigureAwait(true);
+    }
+
+    // A ref argument to an array element or field is fine across an await, so the fix is still offered.
+    [Fact]
+    public async Task CodeFixStillOfferedForRefArgumentToArrayElement()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        Store(ref _items[0], [|input.Result|]);
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    private readonly Option<int>[] _items = new Option<int>[1];
+
+    private static void Store(ref Option<int> target, Option<int> value) => target = value;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        Store(ref _items[0], await input);
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }
