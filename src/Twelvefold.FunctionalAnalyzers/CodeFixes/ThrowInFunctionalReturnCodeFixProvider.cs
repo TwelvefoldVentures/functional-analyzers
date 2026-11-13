@@ -19,7 +19,10 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so).</item>
 /// </list>
 /// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
-/// LanguageExt types) gets no fix; the diagnostic still reports.
+/// LanguageExt types) gets no fix; the diagnostic still reports. So does a throw inside a <c>try</c> block with
+/// <c>catch</c> clauses in the same function: a return would skip the catch that the throw runs.
+/// Each kind of failure has its own equivalence key, so Fix All for "Return Left" doesn't also apply the Option fix,
+/// which drops the exception.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
 /// The fix is only offered when the edited document compiles (see <see cref="CompileCheck"/>).
 /// </summary>
@@ -56,6 +59,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             return; // e.g. "s ?? throw …" in an assignment: the surrounding expression expects the plain type
         }
 
+        if (IsInsideTryWithCatch(exceptionExpression))
+        {
+            return; // the method's own catch handles this throw; a return would skip it
+        }
+
         var position = exceptionExpression.SpanStart;
         var enclosing = semanticModel.GetEnclosingSymbol(position, context.CancellationToken);
         var returnType = FunctionalTypeInspector.GetEnclosingReturnType(semanticModel, position, context.CancellationToken);
@@ -77,7 +85,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         var names = new NameWriter(semanticModel, position);
         var exception = exceptionExpression.WithoutTrivia().ToString();
         var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
-        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, out var title);
+        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, out var title, out var kind);
         if (failure is null)
         {
             return;
@@ -88,11 +96,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             // ValueTask.FromResult only exists on .NET 5+, so ValueTask uses its constructor, which works everywhere.
             failure = wrapper.ConstructedFrom.MetadataName == "ValueTask`1"
                 ? $"new {names.Type(wrapper)}({failure})"
-                : $"{names.Type("System.Threading.Tasks.Task")}.FromResult<{names.Type(valueType)}>({failure})";
+                : $"{names.Receiver("System.Threading.Tasks.Task")}.FromResult<{names.Type(valueType)}>({failure})";
         }
 
         var replacement = SyntaxFactory.ParseExpression(failure);
-        var changed = Replace(context.Document, root, throwStatement, throwExpression, replacement);
+        var changed = Replace(context.Document, root, throwStatement, throwExpression, exceptionExpression, replacement);
         if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
         {
             return;
@@ -102,7 +110,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             CodeAction.Create(
                 title: title,
                 createChangedDocument: _ => Task.FromResult(changed),
-                equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider)),
+                equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider) + "." + kind),
             context.Diagnostics);
     }
 
@@ -142,23 +150,65 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         }
     }
 
+    /// <summary>
+    /// True when the throw sits in the <c>try</c> block (not a catch or finally) of a try statement with catch
+    /// clauses, in the same function. Whether a catch matches the thrown type isn't worked out: any catch can
+    /// change what happens, and the fix stays out.
+    /// </summary>
+    private static bool IsInsideTryWithCatch(SyntaxNode node)
+    {
+        foreach (var ancestor in node.Ancestors())
+        {
+            switch (ancestor)
+            {
+                case AnonymousFunctionExpressionSyntax:
+                case LocalFunctionStatementSyntax:
+                case MemberDeclarationSyntax:
+                    return false;
+                case TryStatementSyntax tryStatement when tryStatement.Catches.Count > 0 && tryStatement.Block.Span.Contains(node.Span):
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private static Document Replace(
         Document document,
         SyntaxNode root,
         ThrowStatementSyntax? throwStatement,
         ThrowExpressionSyntax? throwExpression,
+        ExpressionSyntax exceptionExpression,
         ExpressionSyntax replacement)
     {
-        SyntaxNode newRoot = throwStatement is not null
-            ? root.ReplaceNode(
+        // Comments around the exception survive: "throw /* why */ new X() /* note */;" keeps both.
+        var throwKeyword = throwStatement?.ThrowKeyword ?? throwExpression!.ThrowKeyword;
+        var keywordComments = throwKeyword.TrailingTrivia.Any(IsComment) ? throwKeyword.TrailingTrivia : default;
+        replacement = replacement.WithTrailingTrivia(exceptionExpression.GetTrailingTrivia());
+
+        SyntaxNode newRoot;
+        if (throwStatement is not null)
+        {
+            var returnKeyword = SyntaxFactory.Token(SyntaxKind.ReturnKeyword)
+                .WithTrailingTrivia(keywordComments.Count > 0 ? keywordComments : SyntaxFactory.TriviaList(SyntaxFactory.Space));
+            newRoot = root.ReplaceNode(
                 throwStatement,
-                SyntaxFactory.ReturnStatement(replacement)
-                    .WithReturnKeyword(SyntaxFactory.Token(SyntaxKind.ReturnKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-                    .WithTriviaFrom(throwStatement))
-            : root.ReplaceNode(throwExpression!, replacement.WithTriviaFrom(throwExpression!));
+                SyntaxFactory.ReturnStatement(replacement).WithReturnKeyword(returnKeyword).WithTriviaFrom(throwStatement));
+        }
+        else
+        {
+            var leading = throwExpression!.GetLeadingTrivia()
+                .AddRange(keywordComments.SkipWhile(trivia => trivia.IsKind(SyntaxKind.WhitespaceTrivia)));
+            newRoot = root.ReplaceNode(
+                throwExpression,
+                replacement.WithLeadingTrivia(leading).WithTrailingTrivia(throwExpression.GetTrailingTrivia()));
+        }
 
         return document.WithSyntaxRoot(newRoot);
     }
+
+    private static bool IsComment(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia);
 
     private static string? CreateFailure(
         ITypeSymbol valueType,
@@ -166,9 +216,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         ITypeSymbol? exceptionType,
         NameWriter names,
         bool isBranch,
-        out string title)
+        out string title,
+        out string kind)
     {
         title = "Return a failure instead of throwing";
+        kind = string.Empty;
         const string errorType = "LanguageExt.Common.Error";
 
         if (FunctionalTypeInspector.IsEither(valueType))
@@ -180,7 +232,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             string? payload = null;
             if (FunctionalTypeInspector.IsLanguageExtError(left))
             {
-                payload = $"{names.Type(errorType)}.New({exception})";
+                payload = $"{names.Receiver(errorType)}.New({exception})";
             }
             else if (exceptionType is not null && names.Compilation.ClassifyConversion(exceptionType, left).IsImplicit)
             {
@@ -193,13 +245,15 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             }
 
             title = "Return Left instead of throwing";
+            kind = "Left";
             return $"{names.PreludeMember("Left")}<{names.Type(left)}, {names.Type(right)}>({payload})";
         }
 
         if (FunctionalTypeInspector.IsFin(valueType))
         {
             title = "Return a Fin failure instead of throwing";
-            var error = $"{names.Type(errorType)}.New({exception})";
+            kind = "Fin";
+            var error = $"{names.Receiver(errorType)}.New({exception})";
 
             // In a ?: or switch branch, a bare Error only converts to Fin through C# 9 target typing.
             return isBranch ? $"({names.Type(valueType)}){error}" : error;
@@ -208,7 +262,8 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (FunctionalTypeInspector.IsOption(valueType))
         {
             title = "Return None instead of throwing (drops the exception)";
-            return $"{names.Type(valueType)}.None";
+            kind = "None";
+            return $"{names.Receiver(valueType)}.None";
         }
 
         return null;

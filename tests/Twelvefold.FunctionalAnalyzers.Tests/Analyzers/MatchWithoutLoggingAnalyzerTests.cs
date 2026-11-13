@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Twelvefold.FunctionalAnalyzers.Analyzers;
 using Twelvefold.FunctionalAnalyzers.CodeFixes;
+using Twelvefold.FunctionalAnalyzers.Helpers;
 using Twelvefold.FunctionalAnalyzers.Tests.Verifiers;
 using Xunit;
 
@@ -487,5 +488,300 @@ public class Sample : Base
     }
 
     public ILogger Logger { get; set; }
+}");
+
+    private const string Program = @"
+public class Sample
+{
+    public static int Count;
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+";
+
+    // BS-FX-001 / BS-RS-001: the log line gets only indentation; an inactive #if block before the return
+    // must not be copied (it would run twice when the symbol is defined).
+    [Fact]
+    public Task CodeFixDoesNotCopyInactiveDirectiveBlock() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+#if AUDIT
+                Count++;
+#endif
+                return [|Prelude.Left<Error, int>(e)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+#if AUDIT
+                Count++;
+#endif
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-RS-006: comments around the return stay once, on the return.
+    [Fact]
+    public Task CodeFixDoesNotCopyCommentsAroundReturn() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                // Hand it to the caller.
+                return [|Prelude.Left<Error, int>(e)|]; // see ADR-12
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                // Hand it to the caller.
+                return Prelude.Left<Error, int>(e); // see ADR-12
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FX-011: a comment after => survives the switch to a block body.
+    [Fact]
+    public Task CodeFixKeepsCommentAfterArrow() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => /* keep this note */ [|Prelude.Left<Error, int>(left)|], // and this one
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => /* keep this note */
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            }, // and this one
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FX-007: LogWarning on a null logger throws ArgumentNullException, so a maybe-null logger isn't used.
+    [Fact]
+    public Task NoCodeFixWithOnlyNullableLogger() =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    private readonly ILogger? _logger;
+
+    public Sample(ILogger? logger = null) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FX-008 / BS-UX-002: in the Right handler the parameter is the success value; don't log it as the Left.
+    [Fact]
+    public Task CodeFixDoesNotLogRightValue() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Right: value => [|Prelude.Left<Error, int>(Error.New(""locked""))|],
+            Left: e => Prelude.Right<Error, int>(0));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Right: value =>
+            {
+                _logger.LogWarning(""Returning Left"");
+                return Prelude.Left<Error, int>(Error.New(""locked""));
+            },
+            Left: e => Prelude.Right<Error, int>(0));
+}");
+
+    [Fact]
+    public void MessageDoesNotAssumeLeftBranch() =>
+        Assert.Equal(
+            "Log before returning Left from Match",
+            DiagnosticDescriptors.MatchWithoutLogging.MessageFormat.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    // BS-FX-014: an escaped keyword parameter stays escaped in the log call.
+    [Fact]
+    public Task CodeFixLogsEscapedKeywordParameter() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: @event => [|Prelude.Left<Error, int>(@event)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: @event =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", @event);
+                return Prelude.Left<Error, int>(@event);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS-FX-013: the using goes where the file keeps its usings, below the file header.
+    [Fact]
+    public Task CodeFixAddsUsingInsideNamespaceBelowHeader() =>
+        VerifyCodeFixAsync(
+            @"// Copyright (c) Example. All rights reserved.
+namespace Sample
+{
+    using LanguageExt;
+    using LanguageExt.Common;
+
+    public class C
+    {
+        private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+        public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+        public Either<Error, int> Handle(Either<Error, int> result)
+            => result.Match(
+                Left: left => [|Prelude.Left<Error, int>(left)|],
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            @"// Copyright (c) Example. All rights reserved.
+namespace Sample
+{
+    using LanguageExt;
+    using LanguageExt.Common;
+    using Microsoft.Extensions.Logging;
+
+    public class C
+    {
+        private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+        public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+        public Either<Error, int> Handle(Either<Error, int> result)
+            => result.Match(
+                Left: left =>
+                {
+                    _logger.LogWarning(""Returning Left: {Left}"", left);
+                    return Prelude.Left<Error, int>(left);
+                },
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    [Fact]
+    public Task CodeFixAddsUsingBelowHeaderWhenFileHasNoUsings() =>
+        VerifyCodeFixAsync(
+            @"// Copyright (c) Example. All rights reserved.
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> result)
+        => result.Match(
+            Left: left => [|LanguageExt.Prelude.Left<string, int>(left)|],
+            Right: value => LanguageExt.Prelude.Right<string, int>(value));
+}",
+            @"// Copyright (c) Example. All rights reserved.
+using Microsoft.Extensions.Logging;
+
+public class C
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public C(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return LanguageExt.Prelude.Left<string, int>(left);
+            },
+            Right: value => LanguageExt.Prelude.Right<string, int>(value));
+}");
+
+    // BS-FX-012: new lines use the document's line endings.
+    [Fact]
+    public Task CodeFixUsesDocumentLineEndings() =>
+        VerifyCodeFixAsync(
+            Crlf(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}"),
+            Crlf(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}"));
+
+    [Fact]
+    public Task CodeFixInBlockUsesDocumentLineEndings() =>
+        VerifyCodeFixAsync(
+            Crlf(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}"),
+            Crlf(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}"));
+
+    private static string Crlf(string source) => source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+
+    // A return that doesn't start its line gets the log call on the same line.
+    [Fact]
+    public Task CodeFixInSingleLineBlockStaysOnOneLine() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => { Count++; return [|Prelude.Left<Error, int>(e)|]; },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => { Count++; _logger.LogWarning(""Returning Left: {Left}"", e); return Prelude.Left<Error, int>(e); },
+            Right: value => Prelude.Right<Error, int>(value));
 }");
 }

@@ -726,4 +726,210 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
     }
+
+    private const string ThreadingUsings = "using System;\nusing System.Threading;\n" + Usings;
+
+    private static Task VerifyNoFixAsync(string source) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998");
+
+    private static Task VerifyCodeFixAsync(string source, string fixedSource) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998");
+
+    // BS-FX-002: .Result and .Wait() throw AggregateException; await throws the inner exception.
+    [Fact]
+    public Task NoCodeFixInsideTryCatchingAggregateException() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.Result|];
+            return ""ok"";
+        }
+        catch (AggregateException ex)
+        {
+            return ex.InnerException!.Message;
+        }
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixForWaitInsideTryWhoseFilterReadsInnerException() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            [|input.Wait();|]
+            return ""ok"";
+        }
+        catch (Exception ex) when (ex.InnerException is InvalidOperationException)
+        {
+            return ""handled"";
+        }
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixInsideTryWhoseCatchTestsForAggregateException() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.Result|];
+            return ""ok"";
+        }
+        catch (Exception ex)
+        {
+            return ex is AggregateException ? ""aggregate"" : ""other"";
+        }
+    }
+}");
+
+    [Fact]
+    public Task CodeFixInsideTryCatchingOtherException() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.Result|];
+            return ""ok"";
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = await input;
+            return ""ok"";
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+    }
+}");
+
+    [Fact]
+    public Task CodeFixForGetResultInsideTryCatchingAggregateException() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.GetAwaiter().GetResult()|];
+            return ""ok"";
+        }
+        catch (AggregateException ex)
+        {
+            return ex.Message;
+        }
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = await input;
+            return ""ok"";
+        }
+        catch (AggregateException ex)
+        {
+            return ex.Message;
+        }
+    }
+}");
+
+    // BS-FX-003: an await can resume on another thread, and these locks must be released on the thread that took them.
+    [Theory]
+    [InlineData("Monitor.Enter(Gate);")]
+    [InlineData("Monitor.TryEnter(Gate);")]
+    [InlineData("bool taken = false; Monitor.Enter(Gate, ref taken);")]
+    [InlineData("new Mutex().WaitOne();")]
+    [InlineData("new ReaderWriterLockSlim().EnterWriteLock();")]
+    [InlineData("new ReaderWriterLockSlim().TryEnterReadLock(10);")]
+    [InlineData("new ReaderWriterLock().AcquireReaderLock(10);")]
+    [InlineData("bool taken = false; new SpinLock().Enter(ref taken);")]
+    public Task NoCodeFixInFunctionThatTakesThreadAffineLock(string takeLock) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + takeLock + @"
+        var value = [|input.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    [Fact]
+    public Task CodeFixWhenLockIsInNestedLambda() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Action take = () => Monitor.Enter(Gate);
+        var value = [|input.Result|];
+        return value.IfNone(0);
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Action take = () => Monitor.Enter(Gate);
+        var value = await input;
+        return value.IfNone(0);
+    }
+}");
+
+    // BS-FX-004: await in an expression with a ref conditional is CS8325, reported only at emit.
+    [Fact]
+    public Task NoCodeFixBesideRefConditional() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input, bool c)
+    {
+        Option<int> a = default, b = default;
+        (c ? ref a : ref b) = [|input.Result|];
+        return a;
+    }
+}");
 }

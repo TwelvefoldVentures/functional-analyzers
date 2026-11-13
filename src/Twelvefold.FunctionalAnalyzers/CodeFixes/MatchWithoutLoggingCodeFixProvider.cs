@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Formatting;
+using Microsoft.CodeAnalysis.Operations;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
@@ -13,14 +13,26 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <summary>
 /// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
 /// <c>ILogger</c> local, parameter, field or property that is in scope and that the lambda can use (the edit
-/// must compile; see <see cref="CompileCheck"/>). With no such logger there is no fix: adding the "// TFP002"
+/// must compile; see <see cref="CompileCheck"/>). A logger declared nullable (<c>ILogger?</c>) isn't used:
+/// LogWarning throws when it is null. With no such logger there is no fix: adding the "// TFP002"
 /// acknowledgment comment would only silence the rule.
+/// <para>
+/// The parameter is logged only when the lambda is the failure handler (<c>Left:</c> or <c>Fail:</c>). In the
+/// success handler it is the success value, which can hold data that doesn't belong in a log.
+/// </para>
+/// <para>
+/// The edit adds one statement and touches nothing else: comments and preprocessor directives before the
+/// <c>return</c> stay with it (copying them could run an inactive <c>#if</c> block twice), and new lines use the
+/// document's line endings.
+/// </para>
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MatchWithoutLoggingCodeFixProvider))]
 [Shared]
 public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 {
     private const string LoggingNamespace = "Microsoft.Extensions.Logging";
+
+    private static readonly SyntaxAnnotation Inserted = new(nameof(MatchWithoutLoggingCodeFixProvider));
 
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.MatchWithoutLogging);
@@ -57,7 +69,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     title: $"Log with '{logger.Name}' before returning Left",
-                    createChangedDocument: cancellationToken => CodeFixCleanup.FormatAsync(changed, cancellationToken),
+                    createChangedDocument: _ => Task.FromResult(changed),
                     equivalenceKey: nameof(MatchWithoutLoggingCodeFixProvider)),
                 context.Diagnostics);
             return;
@@ -72,31 +84,58 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         ExpressionSyntax leftExpression,
         ISymbol logger)
     {
-        var parameterName = lambda switch
-        {
-            SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier.ValueText,
-            ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parenthesized =>
-                parenthesized.ParameterList.Parameters[0].Identifier.ValueText,
-            _ => null,
-        };
+        var parameter = IsFailureHandler(semanticModel, lambda)
+            ? lambda switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier,
+                ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parenthesized =>
+                    parenthesized.ParameterList.Parameters[0].Identifier,
+                _ => default(SyntaxToken?),
+            }
+            : null;
 
-        var logCall = parameterName is null
-            ? $"{logger.Name}.LogWarning(\"Returning Left\");"
-            : $"{logger.Name}.LogWarning(\"Returning Left: {{Left}}\", {parameterName});";
-        var logStatement = SyntaxFactory.ParseStatement(logCall).WithAdditionalAnnotations(Formatter.Annotation);
+        // Text, not ValueText: a parameter named @event must stay escaped in the call.
+        var logCall = parameter is { } name
+            ? $"{logger.Name}.LogWarning(\"Returning Left: {{Left}}\", {name.Text});"
+            : $"{logger.Name}.LogWarning(\"Returning Left\");";
+        var newLine = NewLine(root);
+        var logStatement = SyntaxFactory.ParseStatement(logCall);
 
         SyntaxNode newRoot;
         if (lambda.Body is ExpressionSyntax body)
         {
+            // Keep a comment after "=>"; the block starts on the next line.
+            var arrowTrailing = lambda.ArrowToken.TrailingTrivia;
+            var lastComment = LastIndexOfComment(arrowTrailing);
+            var arrowTrivia = lastComment < 0
+                ? SyntaxFactory.TriviaList(SyntaxFactory.EndOfLine(newLine))
+                : SyntaxFactory.TriviaList(arrowTrailing.Take(lastComment + 1)).Add(SyntaxFactory.EndOfLine(newLine));
+
+            // The block is laid out here rather than by the formatter, so every host produces the same text:
+            // braces at the indentation of the line the lambda starts on, statements one level in.
+            var (indent, unit) = LineIndentation(root, lambda.SpanStart);
+            var inner = indent + unit;
+            var endOfLine = SyntaxFactory.EndOfLine(newLine);
             var block = SyntaxFactory.Block(
-                    logStatement,
-                    SyntaxFactory.ReturnStatement(body.WithoutTrivia()))
-                .WithAdditionalAnnotations(Formatter.Annotation);
+                SyntaxFactory.Token(SyntaxKind.OpenBraceToken)
+                    .WithLeadingTrivia(SyntaxFactory.Whitespace(indent))
+                    .WithTrailingTrivia(endOfLine),
+                SyntaxFactory.List(new StatementSyntax[]
+                {
+                    logStatement.WithLeadingTrivia(SyntaxFactory.Whitespace(inner)).WithTrailingTrivia(endOfLine),
+                    SyntaxFactory.ReturnStatement(body.WithoutTrivia())
+                        .WithReturnKeyword(SyntaxFactory.Token(SyntaxKind.ReturnKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                        .WithLeadingTrivia(SyntaxFactory.Whitespace(inner))
+                        .WithTrailingTrivia(endOfLine),
+                }),
+                SyntaxFactory.Token(SyntaxKind.CloseBraceToken)
+                    .WithLeadingTrivia(SyntaxFactory.Whitespace(indent))
+                    .WithTrailingTrivia(body.GetTrailingTrivia()));
             var newLambda = lambda
                 .WithExpressionBody(null)
                 .WithBlock(block)
-                .WithArrowToken(lambda.ArrowToken.WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed))
-                .WithAdditionalAnnotations(Formatter.Annotation);
+                .WithArrowToken(lambda.ArrowToken.WithTrailingTrivia(arrowTrivia))
+                .WithAdditionalAnnotations(Inserted);
             newRoot = root.ReplaceNode(lambda, newLambda);
         }
         else
@@ -107,21 +146,124 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 return document;
             }
 
+            // The new statement gets only the return's indentation. Everything else before the return (comments,
+            // and #if blocks, which are trivia when inactive) stays on the return, once. When the return shares its
+            // line with code before it ("{ Count++; return …; }"), the log call goes on that line too.
+            var startsLine = string.IsNullOrWhiteSpace(LineTextBefore(root, statement.SpanStart));
             newRoot = root.InsertNodesBefore(statement, new[]
             {
-                logStatement
-                    .WithLeadingTrivia(statement.GetLeadingTrivia())
-                    .WithTrailingTrivia(statement.GetTrailingTrivia()),
+                (startsLine
+                    ? logStatement.WithLeadingTrivia(Indentation(statement)).WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
+                    : logStatement.WithTrailingTrivia(SyntaxFactory.Space))
+                    .WithAdditionalAnnotations(Inserted),
             });
         }
 
-        if (!LoggingExtensionsInScope(semanticModel, lambda.SpanStart, logger) && newRoot is CompilationUnitSyntax unit)
+        if (!LoggingExtensionsInScope(semanticModel, lambda.SpanStart, logger))
         {
-            newRoot = unit.AddUsings(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(LoggingNamespace)))
-                .WithAdditionalAnnotations(Formatter.Annotation);
+            newRoot = AddLoggingUsing(newRoot, newLine);
         }
 
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    /// <summary>
+    /// True when the lambda is passed as the failure handler of Match: the parameter named Left (Either) or Fail
+    /// (Fin, Validation). Positional arguments are mapped through the method's parameters, since v4 and v5 order
+    /// them differently.
+    /// </summary>
+    private static bool IsFailureHandler(SemanticModel semanticModel, LambdaExpressionSyntax lambda) =>
+        lambda.Parent is ArgumentSyntax argument
+        && semanticModel.GetOperation(argument) is IArgumentOperation { Parameter.Name: "Left" or "Fail" };
+
+    /// <summary>The whitespace after the last line break (or directive) in the statement's leading trivia.</summary>
+    private static SyntaxTriviaList Indentation(SyntaxNode statement)
+    {
+        var leading = statement.GetLeadingTrivia();
+        var start = leading.Count;
+        while (start > 0 && leading[start - 1].IsKind(SyntaxKind.WhitespaceTrivia))
+        {
+            start--;
+        }
+
+        return SyntaxFactory.TriviaList(leading.Skip(start));
+    }
+
+    /// <summary>
+    /// The leading whitespace of the line that contains <paramref name="position"/>, and one indentation level:
+    /// a tab when that line is indented with tabs, otherwise four spaces.
+    /// </summary>
+    private static (string Indent, string Unit) LineIndentation(SyntaxNode root, int position)
+    {
+        var text = root.GetText();
+        var line = text.ToString(text.Lines.GetLineFromPosition(position).Span);
+        var indent = line.Substring(0, line.Length - line.TrimStart(' ', '\t').Length);
+        return (indent, indent.StartsWith("\t", StringComparison.Ordinal) ? "\t" : "    ");
+    }
+
+    private static string LineTextBefore(SyntaxNode root, int position)
+    {
+        var text = root.GetText();
+        var line = text.Lines.GetLineFromPosition(position);
+        return text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(line.Start, position));
+    }
+
+    private static int LastIndexOfComment(SyntaxTriviaList trivia)
+    {
+        for (var i = trivia.Count - 1; i >= 0; i--)
+        {
+            if (trivia[i].IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia[i].IsKind(SyntaxKind.MultiLineCommentTrivia))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>The document's line ending, taken from its first line break.</summary>
+    private static string NewLine(SyntaxNode root)
+    {
+        var endOfLine = root.DescendantTrivia(descendIntoTrivia: true).FirstOrDefault(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+        return endOfLine.IsKind(SyntaxKind.EndOfLineTrivia) ? endOfLine.ToString() : "\n"; // a one-line file: any choice is consistent with it
+    }
+
+    /// <summary>
+    /// Adds <c>using Microsoft.Extensions.Logging;</c> where the file keeps its usings: after the file's usings,
+    /// or, when the file has none, after the usings of the innermost namespace around the fix that has some.
+    /// In a file with no usings at all it goes at the top, below any header comment.
+    /// </summary>
+    private static SyntaxNode AddLoggingUsing(SyntaxNode root, string newLine)
+    {
+        if (root is not CompilationUnitSyntax unit)
+        {
+            return root;
+        }
+
+        var directive = SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(LoggingNamespace))
+            .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+            .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine));
+
+        if (unit.Usings.Count > 0)
+        {
+            return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(Indentation(unit.Usings.Last()))));
+        }
+
+        var inserted = unit.GetAnnotatedNodes(Inserted).FirstOrDefault();
+        var namespaceWithUsings = inserted?.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault(ns => ns.Usings.Count > 0);
+        if (namespaceWithUsings is not null)
+        {
+            var updated = namespaceWithUsings.WithUsings(
+                namespaceWithUsings.Usings.Add(directive.WithLeadingTrivia(Indentation(namespaceWithUsings.Usings.Last()))));
+            return unit.ReplaceNode(namespaceWithUsings, updated);
+        }
+
+        // No usings anywhere: the file header (the first token's leading trivia) stays first, then the using and a
+        // blank line.
+        var firstToken = unit.GetFirstToken(includeZeroWidth: true);
+        var header = firstToken.LeadingTrivia;
+        unit = unit.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(SyntaxFactory.EndOfLine(newLine)));
+        return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(header)));
     }
 
     /// <summary>
@@ -138,7 +280,9 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 IPropertySymbol property => (symbol, type: property.Type, rank: 2),
                 _ => (symbol, type: (ITypeSymbol?)null, rank: int.MaxValue),
             })
-            .Where(candidate => candidate.type is not null && IsLogger(candidate.type))
+            .Where(candidate => candidate.type is not null
+                && candidate.type.NullableAnnotation != NullableAnnotation.Annotated
+                && IsLogger(candidate.type))
             .OrderBy(candidate => candidate.rank)
             .Select(candidate => candidate.symbol);
 

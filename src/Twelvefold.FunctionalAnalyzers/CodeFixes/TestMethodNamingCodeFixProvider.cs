@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Rename;
 using Twelvefold.FunctionalAnalyzers.Helpers;
@@ -41,8 +42,12 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        var oldName = methodDeclaration.Identifier.Text;
-        var newName = ConvertToPascalCase(oldName);
+        // ValueText drops a verbatim @ ("@class_name" is the name class_name).
+        var newName = ConvertToPascalCase(methodDeclaration.Identifier.ValueText);
+        if (!SyntaxFacts.IsValidIdentifier(newName) || SyntaxFacts.GetKeywordKind(newName) != SyntaxKind.None)
+        {
+            return; // "_404_X" would start with a digit, and "_" or "__" leaves nothing
+        }
 
         // Renamer returns a solution even when the new name clashes (for example with an existing AddsItem test,
         // CS0111), so the result goes through the compiler before the fix is offered. A clash is reported in one of

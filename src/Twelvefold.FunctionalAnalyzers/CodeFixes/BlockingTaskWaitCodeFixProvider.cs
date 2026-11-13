@@ -14,7 +14,10 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// parenthesized when the result is used as a receiver. <c>Wait(timeout)</c> gets no fix.
 /// Offered only inside an async method, local function or lambda: making a synchronous member async
 /// changes its signature and every caller, which is not a safe automatic fix. Also not offered where the
-/// compiler rejects the await (see <see cref="CompileCheck"/>).
+/// compiler rejects the await (see <see cref="CompileCheck"/>), or where the await compiles but behaves
+/// differently: a catch in the same function that looks at <c>AggregateException</c> (which <c>.Result</c> and
+/// <c>.Wait()</c> throw and <c>await</c> doesn't), and a function that takes a lock that must be released on the
+/// thread that took it (the code after an await can run on another thread).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BlockingTaskWaitCodeFixProvider))]
 [Shared]
@@ -40,7 +43,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             node = statement.Expression;
         }
 
-        if (!TryGetBlockingCall(node, out var blockingCall, out var taskExpression))
+        if (!TryGetBlockingCall(node, out var blockingCall, out var taskExpression, out var throwsAggregate))
         {
             return;
         }
@@ -55,9 +58,20 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (UsesReferences(blockingCall, semanticModel, context.CancellationToken))
+        var functionNodes = FunctionNodes(blockingCall);
+        if (UsesReferences(functionNodes, semanticModel, context.CancellationToken))
         {
             return; // a Span, ref local or ref return live across the new await only fails at emit (see CompileCheck)
+        }
+
+        if (TakesThreadAffineLock(functionNodes, semanticModel, context.CancellationToken))
+        {
+            return; // Monitor.Exit after the await can run on another thread and throw SynchronizationLockException
+        }
+
+        if (throwsAggregate && CatchLooksAtAggregateException(blockingCall, semanticModel, context.CancellationToken))
+        {
+            return; // .Result throws AggregateException, await throws the inner exception: the catch would stop matching
         }
 
         var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
@@ -98,27 +112,15 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         };
 
     /// <summary>
-    /// True when the function around <paramref name="node"/> holds anything by reference: a ref struct (Span and
+    /// True when the function (see <see cref="FunctionNodes"/>) holds anything by reference: a ref struct (Span and
     /// the like, including a foreach enumerator the compiler creates), a <c>ref</c> or <c>ref readonly</c> local,
-    /// or a call, property or indexer that returns by ref. Top-level statements count as one function.
+    /// a ref conditional, or a call, property or indexer that returns by ref.
     /// None of these can be kept across an await (CS4007, CS9217, CS8178), and the compiler only reports that
     /// while emitting, which <see cref="CompileCheck"/> can't see. Rather than work out what is live across the
     /// new await, the fix stays out of any function that uses one.
     /// </summary>
-    private static bool UsesReferences(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        var function = node.Ancestors().FirstOrDefault(ancestor => ancestor
-            is AnonymousFunctionExpressionSyntax
-            or LocalFunctionStatementSyntax
-            or BaseMethodDeclarationSyntax
-            or AccessorDeclarationSyntax
-            or CompilationUnitSyntax); // top-level statements: scan the whole file
-
-        // A nested lambda or local function (or, for top-level code, a type declared in the file) is its own
-        // function: nothing by-ref inside it can be live across an await out here.
-        return function is not null && function.DescendantNodes(child => child == function || child
-            is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseTypeDeclarationSyntax))
-            .Any(descendant =>
+    private static bool UsesReferences(IReadOnlyList<SyntaxNode> functionNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        functionNodes.Any(descendant =>
         {
             if (descendant is CommonForEachStatementSyntax forEach)
             {
@@ -131,9 +133,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 return false;
             }
 
-            if (expression is RefTypeSyntax)
+            if (expression is RefTypeSyntax or RefExpressionSyntax)
             {
-                return true; // ref var x = ref …, ref readonly var x = …, foreach (ref var x in …)
+                // ref var x = ref …, ref readonly var x = …, foreach (ref var x in …), and a ref conditional
+                // "c ? ref a : ref b": an await in the same expression is CS8325, also reported only at emit.
+                return true;
             }
 
             var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
@@ -149,7 +153,113 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 _ => false,
             };
         });
+
+    /// <summary>
+    /// The nodes of the function around <paramref name="node"/>. Top-level statements count as one function, the
+    /// whole file. A nested lambda or local function (or, for top-level code, a type declared in the file) is its
+    /// own function and is left out: nothing inside it is live across an await out here.
+    /// </summary>
+    private static IReadOnlyList<SyntaxNode> FunctionNodes(SyntaxNode node)
+    {
+        var function = node.Ancestors().FirstOrDefault(ancestor => ancestor
+            is AnonymousFunctionExpressionSyntax
+            or LocalFunctionStatementSyntax
+            or BaseMethodDeclarationSyntax
+            or AccessorDeclarationSyntax
+            or CompilationUnitSyntax);
+
+        return function is null
+            ? Array.Empty<SyntaxNode>()
+            : function.DescendantNodes(child => child == function || child
+                is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseTypeDeclarationSyntax))
+                .ToList();
     }
+
+    /// <summary>
+    /// True when the function calls a lock API whose release must happen on the thread that took the lock:
+    /// Monitor, Mutex, ReaderWriterLock, ReaderWriterLockSlim, SpinLock and System.Threading.Lock. The compiler only
+    /// rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
+    /// </summary>
+    private static bool TakesThreadAffineLock(IReadOnlyList<SyntaxNode> functionNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        functionNodes.OfType<InvocationExpressionSyntax>().Any(invocation =>
+        {
+            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol method)
+            {
+                return false;
+            }
+
+            var name = method.Name;
+            switch (method.ContainingType?.ToDisplayString())
+            {
+                case "System.Threading.Monitor":
+                case "System.Threading.SpinLock":
+                    return name is "Enter" or "TryEnter";
+                case "System.Threading.Lock":
+                    return name is "Enter" or "TryEnter" or "EnterScope";
+                case "System.Threading.ReaderWriterLockSlim":
+                    return name.StartsWith("Enter", StringComparison.Ordinal) || name.StartsWith("TryEnter", StringComparison.Ordinal);
+                case "System.Threading.ReaderWriterLock":
+                    return name.StartsWith("Acquire", StringComparison.Ordinal) || name is "UpgradeToWriterLock" or "RestoreLock";
+                case "System.Threading.WaitHandle":
+                    // WaitOne is declared on WaitHandle; only a Mutex is owned by a thread.
+                    return name == "WaitOne"
+                        && invocation.Expression is MemberAccessExpressionSyntax memberAccess
+                        && IsMutex(semanticModel.GetTypeInfo(memberAccess.Expression, cancellationToken).Type);
+                default:
+                    return false;
+            }
+        });
+
+    private static bool IsMutex(ITypeSymbol? type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.ToDisplayString() == "System.Threading.Mutex")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when the call sits in the <c>try</c> block of a try statement, in the same function, whose catch
+    /// clauses refer to <c>AggregateException</c> (as the caught type, in a filter or in the body) or read
+    /// <c>Exception.InnerException</c>. Those catches see a different exception once the call is awaited.
+    /// A catch that doesn't look (<c>catch (Exception ex) { Log(ex); }</c>) still runs, with the inner exception.
+    /// </summary>
+    private static bool CatchLooksAtAggregateException(SyntaxNode call, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        foreach (var ancestor in call.Ancestors())
+        {
+            switch (ancestor)
+            {
+                case AnonymousFunctionExpressionSyntax:
+                case LocalFunctionStatementSyntax:
+                case MemberDeclarationSyntax when ancestor is not GlobalStatementSyntax:
+                    return false;
+                case TryStatementSyntax tryStatement when tryStatement.Block.Span.Contains(call.Span)
+                    && tryStatement.Catches.Any(catchClause => MentionsAggregateException(catchClause, semanticModel, cancellationToken)):
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MentionsAggregateException(CatchClauseSyntax catchClause, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        catchClause.DescendantNodes().Any(node =>
+            node is ExpressionSyntax
+            && semanticModel.GetSymbolInfo(node, cancellationToken).Symbol switch
+            {
+                INamedTypeSymbol type => IsAggregateException(type),
+                IPropertySymbol { Name: "InnerException" } property => property.ContainingType?.ToDisplayString() == "System.Exception",
+                { ContainingType: { } containing } => IsAggregateException(containing),
+                _ => false,
+            });
+
+    private static bool IsAggregateException(ITypeSymbol type) => type.ToDisplayString() == "System.AggregateException";
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)
@@ -182,8 +292,15 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         }
     }
 
-    private static bool TryGetBlockingCall(SyntaxNode node, out ExpressionSyntax blockingCall, out ExpressionSyntax taskExpression)
+    /// <param name="throwsAggregate">True for <c>.Result</c> and <c>.Wait()</c>, which wrap a failure in
+    /// <c>AggregateException</c>; <c>GetAwaiter().GetResult()</c> throws the inner exception, as await does.</param>
+    private static bool TryGetBlockingCall(
+        SyntaxNode node,
+        out ExpressionSyntax blockingCall,
+        out ExpressionSyntax taskExpression,
+        out bool throwsAggregate)
     {
+        throwsAggregate = true;
         switch (node)
         {
             // task.Result
@@ -216,6 +333,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             } getResultCall:
                 blockingCall = getResultCall;
                 taskExpression = getAwaiter.Expression;
+                throwsAggregate = false;
                 return true;
 
             default:
