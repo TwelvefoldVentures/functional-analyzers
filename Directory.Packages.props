@@ -23,6 +23,6 @@
     <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageVersion Include="LanguageExt.Core" Version="4.4.9" Condition="'$(LanguageExtVersion)' == '4'" />
     <PackageVersion Include="LanguageExt.Core" Version="5.0.0-beta-78" Condition="'$(LanguageExtVersion)' == '5'" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
   </ItemGroup>
 </Project>
