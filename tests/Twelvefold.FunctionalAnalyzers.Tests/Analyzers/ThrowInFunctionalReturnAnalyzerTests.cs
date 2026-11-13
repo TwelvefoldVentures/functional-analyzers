@@ -787,4 +787,36 @@ public class Sample
     }
 }");
 #endif
+
+    // PR #11 review: the TFP001 doc's test-project examples. The throw is flagged when Match produces a LanguageExt
+    // value (Right returns the Option), and not when Match produces a plain value.
+    [Fact]
+    public Task DocExampleReportsThrowWhenMatchReturnsAnOption() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class User { }
+
+public class Tests
+{
+    public void FindsUser(Either<Error, Option<User>> result)
+    {
+        var user = result.Match(
+            Left: _ => [|throw new InvalidOperationException(""Expected success"")|],
+            Right: option => option);
+    }
+}");
+
+    [Fact]
+    public Task DocExampleDoesNotReportThrowWhenMatchReturnsAPlainValue() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class User { }
+
+public class Tests
+{
+    public void FindsUser(Either<Error, User> result)
+    {
+        var user = result.Match(
+            Left: _ => throw new InvalidOperationException(""Expected success""),
+            Right: u => u);
+    }
+}");
 }

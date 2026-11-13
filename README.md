@@ -30,7 +30,7 @@ Without it, your packed library lists the analyzer as a dependency, and it runs 
 
 | Rule | What it flags | Default | Code fix |
 |---|---|---|---|
-| [TFP001](docs/rules/TFP001.md) | `throw` inside a method, lambda or property that returns a LanguageExt type | Warning | Yes |
+| [TFP001](docs/rules/TFP001.md) | `throw` inside a method, lambda or other function that returns a LanguageExt type | Warning | Yes |
 | [TFP002](docs/rules/TFP002.md) | A `Match` lambda that returns `Left` without logging | Warning | Yes, with a logger in scope |
 | [TFP003](docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` (with or without `ConfigureAwait`) on a task of a LanguageExt type | Warning | Yes, in `async` members |
 | [TFT001](docs/rules/TFT001.md) | Underscores in test method names | **Off** | Yes |
@@ -87,7 +87,7 @@ public async Task<Either<Error, int>> RunAsync(Task<Either<Error, int>> input)
 }
 ```
 
-Only tasks of LanguageExt types are flagged. For blocking on plain tasks, use [VSTHRD002](https://github.com/microsoft/vs-threading/blob/main/doc/analyzers/VSTHRD002.md).
+Only tasks of LanguageExt types are flagged. For blocking on plain tasks, use [VSTHRD002](https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html).
 
 ### TFT001: test names without underscores (optional)
 

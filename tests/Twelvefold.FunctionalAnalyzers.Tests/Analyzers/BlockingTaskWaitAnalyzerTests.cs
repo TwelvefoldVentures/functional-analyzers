@@ -1117,11 +1117,12 @@ public class Sample
     public Func<Option<int>> Getter(Task<Option<int>> input) => input.GetAwaiter().GetResult;
 }");
 
-    // PR #10 review: GetResult counts only as task.GetAwaiter().GetResult(). An awaiter held in a field or variable
-    // is how a custom awaiter forwards to the task's, after the task has finished, and that doesn't block.
+    // Custom awaiters are reported too (PR #12 review): which of an awaiter's tasks has finished needs flow analysis
+    // the rule doesn't do, and an exemption added after 1.0 reports in fewer places, which isn't breaking. The docs
+    // show the pragma to use in a custom awaiter.
     [Fact]
-    public Task DoesNotReportGetResultOnAStoredAwaiter() =>
-        VerifyNoDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+    public Task ReportsGetResultOnAStoredAwaiterInACustomAwaiter() =>
+        VerifyDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
 public readonly struct ForwardingAwaiter : INotifyCompletion
 {
     private readonly TaskAwaiter<Option<int>> _inner;
@@ -1130,7 +1131,7 @@ public readonly struct ForwardingAwaiter : INotifyCompletion
 
     public bool IsCompleted => _inner.IsCompleted;
 
-    public Option<int> GetResult() => _inner.GetResult();
+    public Option<int> GetResult() => _inner[|.GetResult()|];
 
     public void OnCompleted(Action continuation) => _inner.OnCompleted(continuation);
 }");
@@ -1161,5 +1162,89 @@ public class Sample
     }
 
     public Option<int> Parameter(TaskAwaiter<Option<int>> awaiter) => awaiter[|.GetResult()|];
+}");
+
+    // PR #11 review: outside a custom awaiter, GetResult on any task awaiter blocks, whatever holds the awaiter.
+    [Fact]
+    public Task ReportsGetResultOnAwaiterHeldAnywhereOutsideACustomAwaiter() =>
+        VerifyDiagnosticAsync("using System.Runtime.CompilerServices;\n" + Usings + @"
+public class Sample
+{
+    private readonly TaskAwaiter<Option<int>> _awaiter;
+    private readonly TaskAwaiter<Option<int>>[] _awaiters = new TaskAwaiter<Option<int>>[1];
+
+    public Sample(Task<Option<int>> task) => _awaiter = task.GetAwaiter();
+
+    private TaskAwaiter<Option<int>> Awaiter => _awaiter;
+
+    private TaskAwaiter<Option<int>> MakeAwaiter() => _awaiter;
+
+    public Option<int> Field() => _awaiter[|.GetResult()|];
+
+    public Option<int> Property() => Awaiter[|.GetResult()|];
+
+    public Option<int> Call() => MakeAwaiter()[|.GetResult()|];
+
+    public Option<int> Element() => _awaiters[0][|.GetResult()|];
+}");
+
+    [Fact]
+    public Task ReportsGetResultForwardedInsideACustomAwaiter() =>
+        VerifyDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public readonly struct TaskForwardingAwaiter : INotifyCompletion
+{
+    private readonly Task<Option<int>> _task;
+
+    public TaskForwardingAwaiter(Task<Option<int>> task) => _task = task;
+
+    public bool IsCompleted => _task.IsCompleted;
+
+    public Option<int> GetResult() => _task[|.GetAwaiter().GetResult()|];
+
+    public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
+}");
+
+    [Fact]
+    public Task ReportsEveryTaskInsideACustomAwaitersGetResult() =>
+        VerifyDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public readonly struct LoadingAwaiter : INotifyCompletion
+{
+    private readonly Task<Option<int>> _task;
+    private readonly Func<Task<Option<int>>> _fallback;
+
+    public LoadingAwaiter(Task<Option<int>> task, Func<Task<Option<int>>> fallback)
+    {
+        _task = task;
+        _fallback = fallback;
+    }
+
+    public bool IsCompleted => _task.IsCompleted;
+
+    public Option<int> GetResult() =>
+        _task[|.GetAwaiter().GetResult()|].IsSome ? _task[|.GetAwaiter().GetResult()|] : _fallback()[|.GetAwaiter().GetResult()|];
+
+    public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
+}");
+
+    [Fact]
+    public Task ReportsResultAndWaitInsideACustomAwaiter() =>
+        VerifyDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public sealed class ResultAwaiter : INotifyCompletion
+{
+    private readonly Task<Option<int>> _task;
+
+    public ResultAwaiter(Task<Option<int>> task) => _task = task;
+
+    private Task<Option<int>> Task => _task;
+
+    public bool IsCompleted => _task.IsCompleted;
+
+    public Option<int> GetResult()
+    {
+        this.Task[|.Wait()|];
+        return _task[|.Result|];
+    }
+
+    public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
 }");
 }
