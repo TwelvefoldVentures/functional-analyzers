@@ -8,7 +8,7 @@ Roslyn analyzers and code fixes for C# written with [LanguageExt](https://github
 |---|---|---|---|
 | [TFP001](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP001.md) | `throw` inside a member that returns a LanguageExt type | Warning | Yes |
 | [TFP002](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP002.md) | A `Match` lambda that returns `Left` without logging | Warning | Yes, with a logger in scope |
-| [TFP003](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` on a task of a LanguageExt type | Warning | Yes, in `async` members |
+| [TFP003](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` (with or without `ConfigureAwait`) on a task of a LanguageExt type | Warning | Yes, in `async` members |
 | [TFT001](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFT001.md) | Underscores in test method names | **Off** | Yes |
 
 ## Example

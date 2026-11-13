@@ -12,8 +12,9 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 
 /// <summary>
 /// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
-/// <c>ILogger</c> local, parameter, field or property that is in scope. With no logger in scope there is
-/// no fix: adding the "// TFP002" acknowledgment comment would only silence the rule.
+/// <c>ILogger</c> local, parameter, field or property that is in scope and that the lambda can use (the edit
+/// must compile; see <see cref="CompileCheck"/>). With no such logger there is no fix: adding the "// TFP002"
+/// acknowledgment comment would only silence the rule.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MatchWithoutLoggingCodeFixProvider))]
 [Shared]
@@ -42,19 +43,25 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        var logger = FindLogger(semanticModel, lambda);
-        if (logger is null)
+        // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
+        // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
+        // compiler decides rather than a copy of those rules.
+        foreach (var logger in FindLoggers(semanticModel, lambda))
         {
+            var changed = AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger);
+            if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: $"Log with '{logger.Name}' before returning Left",
+                    createChangedDocument: cancellationToken => CodeFixCleanup.FormatAsync(changed, cancellationToken),
+                    equivalenceKey: nameof(MatchWithoutLoggingCodeFixProvider)),
+                context.Diagnostics);
             return;
         }
-
-        context.RegisterCodeFix(
-            CodeAction.Create(
-                title: $"Log with '{logger.Name}' before returning Left",
-                createChangedDocument: cancellationToken => CodeFixCleanup.FormatAsync(
-                    AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger), cancellationToken),
-                equivalenceKey: nameof(MatchWithoutLoggingCodeFixProvider)),
-            context.Diagnostics);
     }
 
     private static Document AddLogging(
@@ -118,126 +125,22 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// Finds an ILogger usable from the lambda: locals and parameters first, then fields and properties.
-    /// Instance members are skipped when the code is in a static context. Inside a static lambda or static
-    /// local function, locals and parameters declared outside it can't be captured, so they are skipped too.
+    /// The ILogger locals, parameters, fields and properties in scope at the lambda, in the order the fix prefers
+    /// them: locals and parameters, then fields, then properties.
     /// </summary>
-    private static ISymbol? FindLogger(SemanticModel semanticModel, LambdaExpressionSyntax lambda)
-    {
-        var position = lambda.SpanStart;
-        var staticBoundary = lambda.AncestorsAndSelf().FirstOrDefault(IsStaticFunction);
-        var enclosingSymbol = semanticModel.GetEnclosingSymbol(position);
-        var isStaticContext = staticBoundary is not null || IsStaticContext(enclosingSymbol);
-        var inStruct = enclosingSymbol?.ContainingType?.IsValueType ?? false;
-
-        // A field or property initializer can't use instance members (CS0236), though primary constructor
-        // parameters are allowed there, so this only applies to fields and properties.
-        var inInitializer = OutermostMember(enclosingSymbol) is IFieldSymbol or IPropertySymbol;
-
-        ISymbol? best = null;
-        var bestRank = int.MaxValue;
-        foreach (var symbol in semanticModel.LookupSymbols(position))
-        {
-            var (type, rank) = symbol switch
+    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, LambdaExpressionSyntax lambda) =>
+        semanticModel.LookupSymbols(lambda.SpanStart)
+            .Select(symbol => symbol switch
             {
-                ILocalSymbol local => (local.Type, 0),
-                IParameterSymbol parameter => (parameter.Type, 0),
-                IFieldSymbol field => (field.Type, 1),
-                IPropertySymbol property => (property.Type, 2),
-                _ => (null, int.MaxValue),
-            };
-
-            if (type is null || !IsLogger(type) || (isStaticContext && rank > 0 && !symbol.IsStatic))
-            {
-                continue;
-            }
-
-            if (rank == 0 && staticBoundary is not null && !IsDeclaredWithin(symbol, staticBoundary))
-            {
-                continue;
-            }
-
-            // A primary constructor parameter is in scope across the type body, but a static member can't use it.
-            if (isStaticContext && symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } })
-            {
-                continue;
-            }
-
-            if (inInitializer && rank > 0 && !symbol.IsStatic)
-            {
-                continue;
-            }
-
-            // A lambda can't capture an in, ref or out parameter, or a ref local (CS1628, CS8175).
-            if (symbol is IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None })
-            {
-                continue;
-            }
-
-            // Lookup returns every local in the block, including ones declared after (or around) the lambda (CS0841).
-            if (symbol is ILocalSymbol && !IsDeclaredBefore(symbol, lambda))
-            {
-                continue;
-            }
-
-            // A lambda in a struct can't reach instance members (CS1673) or primary constructor parameters (CS9111).
-            if (inStruct && (rank > 0 ? !symbol.IsStatic
-                    : symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } }))
-            {
-                continue;
-            }
-
-            if (rank < bestRank)
-            {
-                best = symbol;
-                bestRank = rank;
-            }
-        }
-
-        return best;
-    }
-
-    private static bool IsStaticFunction(SyntaxNode node) => node switch
-    {
-        AnonymousFunctionExpressionSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
-        LocalFunctionStatementSyntax function => function.Modifiers.Any(SyntaxKind.StaticKeyword),
-        _ => false,
-    };
-
-    private static bool IsDeclaredBefore(ISymbol symbol, SyntaxNode node) =>
-        symbol.DeclaringSyntaxReferences.Any(reference =>
-            reference.SyntaxTree == node.SyntaxTree && reference.Span.End <= node.SpanStart);
-
-    private static bool IsDeclaredWithin(ISymbol symbol, SyntaxNode boundary) =>
-        symbol.DeclaringSyntaxReferences.Any(reference =>
-            reference.SyntaxTree == boundary.SyntaxTree && boundary.Span.Contains(reference.Span));
-
-    /// <summary>The member a position belongs to, walking out of lambdas and local functions.</summary>
-    private static ISymbol? OutermostMember(ISymbol? symbol)
-    {
-        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } nested)
-        {
-            symbol = nested.ContainingSymbol;
-        }
-
-        return symbol;
-    }
-
-    private static bool IsStaticContext(ISymbol? symbol)
-    {
-        // Walk out of lambdas and local functions to the declaring member.
-        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } nested)
-        {
-            if (nested.IsStatic && nested.MethodKind == MethodKind.LocalFunction)
-            {
-                return true;
-            }
-
-            symbol = nested.ContainingSymbol;
-        }
-
-        return symbol?.IsStatic ?? false;
-    }
+                ILocalSymbol local => (symbol, type: local.Type, rank: 0),
+                IParameterSymbol parameter => (symbol, type: parameter.Type, rank: 0),
+                IFieldSymbol field => (symbol, type: field.Type, rank: 1),
+                IPropertySymbol property => (symbol, type: property.Type, rank: 2),
+                _ => (symbol, type: (ITypeSymbol?)null, rank: int.MaxValue),
+            })
+            .Where(candidate => candidate.type is not null && IsLogger(candidate.type))
+            .OrderBy(candidate => candidate.rank)
+            .Select(candidate => candidate.symbol);
 
     private static bool IsLogger(ITypeSymbol type) =>
         IsLoggerInterface(type) || type.AllInterfaces.Any(IsLoggerInterface);

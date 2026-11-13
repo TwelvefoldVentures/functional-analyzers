@@ -13,7 +13,8 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// Rewrites <c>task.Result</c>, <c>task.Wait()</c> and <c>task.GetAwaiter().GetResult()</c> to <c>await task</c>,
 /// parenthesized when the result is used as a receiver. <c>Wait(timeout)</c> gets no fix.
 /// Offered only inside an async method, local function or lambda: making a synchronous member async
-/// changes its signature and every caller, which is not a safe automatic fix.
+/// changes its signature and every caller, which is not a safe automatic fix. Also not offered where the
+/// compiler rejects the await (see <see cref="CompileCheck"/>).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BlockingTaskWaitCodeFixProvider))]
 [Shared]
@@ -44,11 +45,6 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (!AwaitAllowedAt(blockingCall))
-        {
-            return; // lock body, catch filter, unsafe block or a later query clause: C# rejects await there
-        }
-
         if (StartsWithBinding(taskExpression))
         {
             return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
@@ -59,20 +55,24 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
+        var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
+        if (NeedsParentheses(blockingCall))
+        {
+            awaitExpression = SyntaxFactory.ParenthesizedExpression(awaitExpression);
+        }
+
+        var changed = context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression.WithTriviaFrom(blockingCall)));
+
+        // C# forbids await in a lock body, a catch filter, an unsafe context and later query clauses, among others.
+        if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: "Await instead of blocking",
-                createChangedDocument: _ =>
-                {
-                    var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
-                    if (NeedsParentheses(blockingCall))
-                    {
-                        awaitExpression = SyntaxFactory.ParenthesizedExpression(awaitExpression);
-                    }
-
-                    awaitExpression = awaitExpression.WithTriviaFrom(blockingCall);
-                    return Task.FromResult(context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression)));
-                },
+                createChangedDocument: _ => Task.FromResult(changed),
                 equivalenceKey: nameof(BlockingTaskWaitCodeFixProvider)),
             context.Diagnostics);
     }
@@ -91,58 +91,6 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             PostfixUnaryExpressionSyntax => true,
             _ => false,
         };
-
-    /// <summary>
-    /// False where C# forbids await even inside an async function: a lock body (CS1996), a catch filter
-    /// (CS7094), an unsafe context (CS4004: an unsafe block, or an unsafe member or type) and any query clause
-    /// after the first from (CS1995).
-    /// The lock, catch-filter and query checks stop at the nearest enclosing function, since a nested lambda
-    /// starts a new await context. The unsafe check doesn't (see <see cref="InUnsafeContext"/>).
-    /// </summary>
-    private static bool AwaitAllowedAt(SyntaxNode node)
-    {
-        if (InUnsafeContext(node))
-        {
-            return false;
-        }
-
-        var child = node;
-        foreach (var ancestor in node.Ancestors())
-        {
-            switch (ancestor)
-            {
-                case AnonymousFunctionExpressionSyntax:
-                case LocalFunctionStatementSyntax:
-                case BaseMethodDeclarationSyntax:
-                case AccessorDeclarationSyntax:
-                    return true;
-                case LockStatementSyntax @lock when @lock.Statement == child:
-                case CatchFilterClauseSyntax:
-                    return false;
-                case QueryExpressionSyntax query when query.FromClause.Expression != child && child != query.FromClause:
-                    return false;
-                case QueryExpressionSyntax:
-                    break;
-            }
-
-            child = ancestor;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// An unsafe context is lexical: an unsafe block, or a local function, member or type marked unsafe,
-    /// covers everything inside it, including nested lambdas and local functions.
-    /// </summary>
-    private static bool InUnsafeContext(SyntaxNode node) =>
-        node.Ancestors().Any(ancestor => ancestor switch
-        {
-            UnsafeStatementSyntax => true,
-            LocalFunctionStatementSyntax localFunction => localFunction.Modifiers.Any(SyntaxKind.UnsafeKeyword),
-            MemberDeclarationSyntax member => member.Modifiers.Any(SyntaxKind.UnsafeKeyword),
-            _ => false,
-        });
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)

@@ -411,4 +411,81 @@ public class Sample
             Left: left => [|Prelude.Left<Error, int>(left)|], // TFP002: logged upstream
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // A constructor initializer can't refer to instance members (CS0120). The fix moves on to the static logger.
+    [Fact]
+    public Task CodeFixInConstructorInitializerSkipsInstanceLogger() =>
+        VerifyCodeFixAsync(Usings + @"
+public class Base
+{
+    protected Base(Either<Error, int> value) => Value = value;
+
+    public Either<Error, int> Value { get; }
+}
+
+public class Sample : Base
+{
+    private readonly ILogger _logger;
+
+    public Sample(Either<Error, int> result)
+        : base(result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value)))
+    {
+        _logger = Shared;
+    }
+
+    public static ILogger Shared { get; set; }
+
+    public ILogger Logger => _logger;
+}", Usings + @"
+public class Base
+{
+    protected Base(Either<Error, int> value) => Value = value;
+
+    public Either<Error, int> Value { get; }
+}
+
+public class Sample : Base
+{
+    private readonly ILogger _logger;
+
+    public Sample(Either<Error, int> result)
+        : base(result.Match(
+            Left: left =>
+            {
+                Shared.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value)))
+    {
+        _logger = Shared;
+    }
+
+    public static ILogger Shared { get; set; }
+
+    public ILogger Logger => _logger;
+}");
+
+    [Fact]
+    public Task NoCodeFixInConstructorInitializerWithOnlyInstanceLogger() =>
+        VerifyNoFixAsync(Usings + @"
+public class Base
+{
+    protected Base(Either<Error, int> value) => Value = value;
+
+    public Either<Error, int> Value { get; }
+}
+
+public class Sample : Base
+{
+    public Sample(Either<Error, int> result)
+        : base(result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value)))
+    {
+    }
+
+    public ILogger Logger { get; set; }
+}");
 }

@@ -445,4 +445,61 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoFixAsync(source, null, "CS1998", "CS0227", "CS4004", "CS8321", "CS0168", "CS0219").ConfigureAwait(true);
     }
+
+    [Fact]
+    public async Task CodeFixAwaitsConfigureAwaitGetAwaiterGetResult()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        return await input.ConfigureAwait(false);
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task ReportsConfigureAwaitGetAwaiterGetResultOnValueTask()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public Option<int> Run(ValueTask<Option<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|];
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyDiagnosticAsync(source).ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task DoesNotReportConfigureAwaitGetAwaiterGetResultOnPlainTask()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public int Run(Task<int> input)
+    {
+        return input.ConfigureAwait(false).GetAwaiter().GetResult();
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoDiagnosticAsync(source).ConfigureAwait(true);
+    }
 }

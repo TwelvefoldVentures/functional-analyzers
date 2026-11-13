@@ -22,7 +22,7 @@ The package is a development dependency: it runs at build time and in the IDE, a
 |---|---|---|---|
 | [TFP001](docs/rules/TFP001.md) | `throw` inside a member that returns a LanguageExt type | Warning | Yes |
 | [TFP002](docs/rules/TFP002.md) | A `Match` lambda that returns `Left` without logging | Warning | Yes, with a logger in scope |
-| [TFP003](docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` on a task of a LanguageExt type | Warning | Yes, in `async` members |
+| [TFP003](docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` (with or without `ConfigureAwait`) on a task of a LanguageExt type | Warning | Yes, in `async` members |
 | [TFT001](docs/rules/TFT001.md) | Underscores in test method names | **Off** | Yes |
 
 ### TFP001: return the failure instead of throwing
@@ -123,7 +123,7 @@ A: No. Without LanguageExt there is nothing for TFP001–003 to match, so they s
 A: The fix would have to guess how to build `MyError` from an exception, and it would guess wrong more often than right. The diagnostic still reports, so you write the `Left` yourself.
 
 **Q: Why is there no TFP002 fix in my static helper?**
-A: The fix needs an `ILogger` it can reach from the lambda. In a static method an instance `_logger` field isn't reachable. Pass the logger in as a parameter of the static method and the fix will use it. Inside a `static` lambda or static local function, only a static logger or one declared inside it will do, because nothing from outside can be captured.
+A: The fix needs an `ILogger` it can reach from the lambda, and it only offers an edit that compiles. In a static method an instance `_logger` field isn't reachable. Pass the logger in as a parameter of the static method and the fix will use it. Inside a `static` lambda or static local function, only a static logger or one declared inside it will do, because nothing from outside can be captured.
 
 **Q: Does TFP003 replace general async analyzers?**
 A: No. It only covers tasks of LanguageExt types. Keep VSTHRD002 or a similar analyzer for everything else.
