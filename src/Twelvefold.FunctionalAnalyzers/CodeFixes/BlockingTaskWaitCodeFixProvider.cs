@@ -227,9 +227,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// True when the call sits in the <c>try</c> block of a try statement, in the same function, with a catch
     /// that can behave differently once <c>AggregateException</c> becomes the inner exception: one that catches a
     /// type other than <c>Exception</c> (<c>catch (TimeoutException)</c> starts matching, <c>catch
-    /// (AggregateException)</c> stops), has a filter, refers to <c>AggregateException</c> or reads
-    /// <c>Exception.InnerException</c>. A catch-all that doesn't look (<c>catch</c>, or <c>catch (Exception ex) {
-    /// Log(ex); }</c>) still runs, with the inner exception.
+    /// (AggregateException)</c> stops), has a filter, reads its exception variable (a type test, the message, a
+    /// log call all see a different object) or refers to <c>AggregateException</c>. Only a catch-all that never
+    /// looks at the exception (<c>catch</c>, <c>catch (Exception)</c>) runs the same after the fix.
     /// </summary>
     private static bool CatchSeesDifferentException(SyntaxNode call, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
@@ -257,10 +257,19 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return true;
         }
 
-        if (catchClause.Declaration is { } declaration
-            && semanticModel.GetTypeInfo(declaration.Type, cancellationToken).Type?.ToDisplayString() != "System.Exception")
+        if (catchClause.Declaration is { } declaration)
         {
-            return true;
+            if (semanticModel.GetTypeInfo(declaration.Type, cancellationToken).Type?.ToDisplayString() != "System.Exception")
+            {
+                return true;
+            }
+
+            var variable = semanticModel.GetDeclaredSymbol(declaration, cancellationToken);
+            if (variable is not null && catchClause.Block.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(name, cancellationToken).Symbol, variable)))
+            {
+                return true;
+            }
         }
 
         return MentionsAggregateException(catchClause, semanticModel, cancellationToken);

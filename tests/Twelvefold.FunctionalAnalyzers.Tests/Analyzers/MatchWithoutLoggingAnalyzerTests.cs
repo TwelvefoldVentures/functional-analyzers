@@ -839,4 +839,55 @@ public class C
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #9 review: positional handlers. v4 orders Either.Match as (Right, Left), v5 as (Left, Right); the fix finds
+    // the failure handler through the parameter, so it logs the error in both.
+#if LANGUAGEEXT_V4
+    private const string PositionalMatch = "result.Match(value => Prelude.Right<Error, int>(value), e => [|Prelude.Left<Error, int>(e)|])";
+    private const string PositionalMatchFixed = @"result.Match(value => Prelude.Right<Error, int>(value), e =>
+        {
+            _logger.LogWarning(""Returning Left: {Left}"", e);
+            return Prelude.Left<Error, int>(e);
+        })";
+#else
+    private const string PositionalMatch = "result.Match(e => [|Prelude.Left<Error, int>(e)|], value => Prelude.Right<Error, int>(value))";
+    private const string PositionalMatchFixed = @"result.Match(e =>
+        {
+            _logger.LogWarning(""Returning Left: {Left}"", e);
+            return Prelude.Left<Error, int>(e);
+        }, value => Prelude.Right<Error, int>(value))";
+#endif
+
+    [Fact]
+    public Task CodeFixLogsErrorFromPositionalFailureHandler() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => " + PositionalMatch + @";
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => " + PositionalMatchFixed + @";
+}");
+
+    // The Fail handler of Fin.Match is a failure handler too: its parameter is the Error.
+    [Fact]
+    public Task CodeFixLogsErrorFromFinFailHandler() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Fin<int> result)
+        => result.Match(
+            Succ: value => Prelude.Right<Error, int>(value),
+            Fail: e => [|Prelude.Left<Error, int>(e)|]);
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Fin<int> result)
+        => result.Match(
+            Succ: value => Prelude.Right<Error, int>(value),
+            Fail: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            });
+}");
 }

@@ -815,8 +815,28 @@ public class Sample
     }
 }");
 
+    // PR #9 review: a catch-all that reads its exception sees the inner exception after the fix, so a type test
+    // (or anything else that reads it) can take a different branch.
     [Theory]
+    [InlineData("catch (Exception ex) { return ex is TimeoutException ? \"timeout\" : \"other\"; }")]
     [InlineData("catch (Exception ex) { return ex.Message; }")]
+    public Task NoCodeFixInsideTryWhoseCatchAllReadsTheException(string catchClause) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = [|input.Result|];
+            return ""ok"";
+        }
+        " + catchClause + @"
+    }
+}");
+
+    [Theory]
+    [InlineData("catch (Exception) { return \"failed\"; }")]
     [InlineData("catch { return \"failed\"; }")]
     public Task CodeFixInsideTryWithCatchAllThatDoesNotLook(string catchClause) =>
         VerifyCodeFixAsync(
