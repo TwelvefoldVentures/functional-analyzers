@@ -55,6 +55,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (UsesRefStruct(blockingCall, semanticModel, context.CancellationToken))
+        {
+            return; // a Span live across the new await is CS4007, which only shows up at emit (see CompileCheck)
+        }
+
         var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
         if (NeedsParentheses(blockingCall))
         {
@@ -64,7 +69,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         var changed = context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression.WithTriviaFrom(blockingCall)));
 
         // C# forbids await in a lock body, a catch filter, an unsafe context and later query clauses, among others.
-        if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+        if (await CompileCheck.For(context.Document).AddsErrorsAsync(changed, context.CancellationToken).ConfigureAwait(false))
         {
             return;
         }
@@ -91,6 +96,26 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             PostfixUnaryExpressionSyntax => true,
             _ => false,
         };
+
+    /// <summary>
+    /// True when the function around <paramref name="node"/> uses a ref struct (Span and the like) anywhere.
+    /// The compiler only rejects a ref struct that is live across an await (CS4007) during emit, which
+    /// <see cref="CompileCheck"/> can't see, so the fix stays out of any function that uses one.
+    /// </summary>
+    private static bool UsesRefStruct(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        var function = node.Ancestors().FirstOrDefault(ancestor => ancestor
+            is AnonymousFunctionExpressionSyntax
+            or LocalFunctionStatementSyntax
+            or BaseMethodDeclarationSyntax
+            or AccessorDeclarationSyntax);
+
+        return function is not null && function.DescendantNodes().OfType<ExpressionSyntax>().Any(expression =>
+        {
+            var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
+            return typeInfo.Type?.IsRefLikeType == true || typeInfo.ConvertedType?.IsRefLikeType == true;
+        });
+    }
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)

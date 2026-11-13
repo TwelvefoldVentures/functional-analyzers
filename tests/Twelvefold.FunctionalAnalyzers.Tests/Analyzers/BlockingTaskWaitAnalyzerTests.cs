@@ -502,4 +502,51 @@ public class Sample
         await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
             .VerifyNoDiagnosticAsync(source).ConfigureAwait(true);
     }
+
+    // C# 13 allows ref struct locals in async methods, but not live across an await (CS4007). The compiler
+    // reports that while lowering, which the semantic model doesn't run, so the fix has to rule it out itself.
+    [Fact]
+    public async Task NoCodeFixWhenRefStructIsLiveAcrossTheAwait()
+    {
+        const string source = @"using System;
+" + Usings + @"
+public class Sample
+{
+    public async Task<Fin<int>> RunAsync(Task<Fin<int>> input)
+    {
+        Span<int> span = stackalloc int[1];
+        var result = [|input.Result|];
+        span[0] = 1;
+        return result;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyNoFixAsync(source, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task CodeFixAwaitsConfigureAwaitOnValueTaskWithParentheses()
+    {
+        const string source = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(ValueTask<Option<int>> input)
+    {
+        return [|input.ConfigureAwait(false).GetAwaiter().GetResult()|].IsSome;
+    }
+}";
+
+        const string fixedSource = Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(ValueTask<Option<int>> input)
+    {
+        return (await input.ConfigureAwait(false)).IsSome;
+    }
+}";
+
+        await AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .VerifyCodeFixAsync(source, fixedSource, allowedCompilerDiagnostics: "CS1998").ConfigureAwait(true);
+    }
 }

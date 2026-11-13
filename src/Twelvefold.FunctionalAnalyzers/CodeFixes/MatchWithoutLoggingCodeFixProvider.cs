@@ -46,10 +46,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
+        var compileCheck = CompileCheck.For(context.Document);
         foreach (var logger in FindLoggers(semanticModel, lambda))
         {
             var changed = AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger);
-            if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+            if (await compileCheck.AddsErrorsAsync(changed, context.CancellationToken).ConfigureAwait(false))
             {
                 continue;
             }

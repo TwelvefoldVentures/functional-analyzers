@@ -5,22 +5,35 @@ namespace Twelvefold.FunctionalAnalyzers.Helpers;
 /// <summary>
 /// Checks a code fix's result with the compiler before the fix is offered. C# has many rules about where
 /// await is legal and what a lambda can capture, and copying them by hand into each fix kept missing cases.
-/// Asking the compiler covers every rule, including ones added in later language versions.
+/// <para>
+/// This sees the errors the semantic model reports: syntax, binding and flow analysis. It doesn't see errors
+/// the compiler only reports while lowering during emit, such as CS4007 (a ref struct live across an await).
+/// A fix that can cause one of those still needs its own check.
+/// </para>
 /// </summary>
-internal static class CompileCheck
+internal sealed class CompileCheck
 {
+    private readonly Document _original;
+    private Dictionary<string, int>? _before;
+
+    private CompileCheck(Document original) => _original = original;
+
+    /// <summary>A check against <paramref name="original"/>. Its errors are counted once, on first use.</summary>
+    public static CompileCheck For(Document original) => new(original);
+
     /// <summary>
-    /// True when <paramref name="changed"/> has an error that <paramref name="original"/> doesn't. Errors are
-    /// compared as counts per diagnostic ID across the document, so errors the code already had don't block a fix.
+    /// True when <paramref name="changed"/> has an error that the original document doesn't. Errors are compared
+    /// as counts per diagnostic ID across the document, so errors the code already had don't block a fix. An edit
+    /// that removes one error and adds another with the same ID passes; that trade doesn't happen in these fixes.
     /// </summary>
-    public static async Task<bool> AddsErrorsAsync(Document original, Document changed, CancellationToken cancellationToken)
+    public async Task<bool> AddsErrorsAsync(Document changed, CancellationToken cancellationToken)
     {
-        var before = await CountErrorsAsync(original, cancellationToken).ConfigureAwait(false);
+        _before ??= await CountErrorsAsync(_original, cancellationToken).ConfigureAwait(false);
         var after = await CountErrorsAsync(changed, cancellationToken).ConfigureAwait(false);
 
         foreach (var pair in after)
         {
-            if (!before.TryGetValue(pair.Key, out var count) || pair.Value > count)
+            if (!_before.TryGetValue(pair.Key, out var count) || pair.Value > count)
             {
                 return true;
             }

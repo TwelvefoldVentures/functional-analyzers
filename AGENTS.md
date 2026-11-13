@@ -8,7 +8,7 @@ Roslyn analyzer package. Standalone repo: it is **not** part of any synced instr
 - New or changed rules: write the failing test first, update `AnalyzerReleases.Unshipped.md`, add or update `docs/rules/<ID>.md`, and add a `CHANGELOG.md` entry. Code examples in the docs must compile on LanguageExt v4 and v5, or say which version they are for.
 - Rule IDs are public API once released. Never renumber or reuse one.
 - Code fixes must only emit code that compiles in a project with just LanguageExt (and Microsoft.Extensions.Logging where logging is involved). Never emit references to types from any specific application.
-- Every code fix runs its edit through `Helpers/CompileCheck` before registering and drops the fix if the edit adds an error. Don't hand-copy C# legality rules (where `await` is allowed, what a lambda can capture) into a fix; let the check decide, and add a test for the case.
+- Every code fix runs its edit through `Helpers/CompileCheck` before registering and drops the fix if the edit adds an error. Don't hand-copy C# legality rules (where `await` is allowed, what a lambda can capture) into a fix; let the check decide, and add a test for the case. The check only sees semantic-model errors. Errors reported during emit (lowering), such as CS4007, still need an explicit guard in the fix and a test.
 - The package must contain only `analyzers/dotnet/cs/*.dll`, README, icon and license, with no dependencies.
 
 ## Code Review Rules

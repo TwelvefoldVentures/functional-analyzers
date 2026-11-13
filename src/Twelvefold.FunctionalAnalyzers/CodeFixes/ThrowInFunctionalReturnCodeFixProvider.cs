@@ -93,7 +93,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
         var replacement = SyntaxFactory.ParseExpression(failure);
         var changed = Replace(context.Document, root, throwStatement, throwExpression, replacement);
-        if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+        if (await CompileCheck.For(context.Document).AddsErrorsAsync(changed, context.CancellationToken).ConfigureAwait(false))
         {
             return;
         }
