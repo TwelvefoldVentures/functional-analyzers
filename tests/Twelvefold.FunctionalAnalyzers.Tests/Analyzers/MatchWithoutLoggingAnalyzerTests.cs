@@ -530,6 +530,75 @@ public class Sample
             Right: value => Prelude.Right<Error, int>(value));
 }");
 
+    // BS2-RS-002: turning an expression body into a block moves the body, and a directive in front of it would
+    // be left behind or lost: an #if block for another configuration, a #pragma, #nullable or #line.
+    [Theory]
+    [InlineData("#if AUDIT\n                Count++ > 100 ? Prelude.Left<Error, int>(Error.New(\"audited\")) :\n#endif", "")]
+    [InlineData("#pragma warning disable CS0618", "")]
+    [InlineData("#nullable disable", "")]
+    [InlineData("#line 500", "")]
+    [InlineData("#region failure", "#endregion\n")]
+    public Task NoCodeFixWhenADirectiveSitsBeforeAnExpressionBody(string directive, string closing) =>
+        VerifyNoFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+" + directive + @"
+                [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+" + closing + "}");
+
+    // The same rule for a directive anywhere in the lambda that becomes a block.
+    [Fact]
+    public Task NoCodeFixWhenADirectiveSitsInsideAnExpressionBody() =>
+        VerifyNoFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|Prelude.Left<Error, int>(
+#if AUDIT
+                Error.New(""audited"")
+#else
+                e
+#endif
+                )|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A directive before the Match call, or after the lambda, isn't part of the lambda.
+    [Fact]
+    public Task CodeFixKeepsDirectivesAroundAnExpressionLambda() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {
+#if AUDIT
+        Count++;
+#endif
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+#pragma warning disable CS0168
+            Right: value => Prelude.Right<Error, int>(value));
+#pragma warning restore CS0168
+    }
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {
+#if AUDIT
+        Count++;
+#endif
+        return result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+#pragma warning disable CS0168
+            Right: value => Prelude.Right<Error, int>(value));
+#pragma warning restore CS0168
+    }
+}");
+
     // BS-RS-006: comments around the return stay once, on the return.
     [Fact]
     public Task CodeFixDoesNotCopyCommentsAroundReturn() =>

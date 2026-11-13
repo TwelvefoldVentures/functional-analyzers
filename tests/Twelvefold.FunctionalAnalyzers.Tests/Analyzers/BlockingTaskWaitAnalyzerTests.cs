@@ -913,6 +913,19 @@ public class Sample
     [InlineData("new ReaderWriterLockSlim().TryEnterReadLock(10);")]
     [InlineData("new ReaderWriterLock().AcquireReaderLock(10);")]
     [InlineData("bool taken = false; new SpinLock().Enter(ref taken);")]
+    // BS2-FX-002: the Mutex constructor takes the lock when initiallyOwned isn't false, and ?. calls WaitOne too.
+    [InlineData("using var m = new Mutex(true);")]
+    [InlineData("using var m = new Mutex(true, \"name\");")]
+    [InlineData("using var m = new Mutex(true, \"name\", out _);")]
+    [InlineData("using var m = new Mutex(initiallyOwned: true);")]
+    [InlineData("using Mutex m = new(true);")]
+    [InlineData("var owned = Gate != null; using var m = new Mutex(owned);")]
+    [InlineData("using var m = MutexAcl.Create(true, \"name\", out _, null);")]
+    [InlineData("var m = new Mutex(); m?.WaitOne();")]
+    [InlineData("WaitHandle handle = new Mutex(); handle?.WaitOne();")]
+    // BS2-FX-002: a lock taken in a local function or lambda of the same member is still taken by that member.
+    [InlineData("void Acquire() => Monitor.Enter(Gate); Acquire();")]
+    [InlineData("Action take = () => Monitor.Enter(Gate); take();")]
     public Task NoCodeFixInFunctionThatTakesThreadAffineLock(string takeLock) =>
         VerifyNoFixAsync(ThreadingUsings + @"
 public class Sample
@@ -927,17 +940,114 @@ public class Sample
     }
 }");
 
+    // BS2-FX-002: the blocking call is in a local function; the lock is taken by its siblings in the same member.
     [Fact]
-    public Task CodeFixWhenLockIsInNestedLambda() =>
+    public Task NoCodeFixWhenASiblingLocalFunctionTakesTheLock() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public Task<int> Run(Task<Option<int>> input)
+    {
+        void Acquire() => Monitor.Enter(Gate);
+        void Release() => Monitor.Exit(Gate);
+
+        async Task<int> Inner()
+        {
+            Acquire();
+            try
+            {
+                return input[|.Result|].IfNone(0);
+            }
+            finally
+            {
+                Release();
+            }
+        }
+
+        return Inner();
+    }
+}");
+
+    // BS2-FX-002: a Mutex declared nullable is still a Mutex.
+    [Theory]
+    [InlineData("m!.WaitOne();")]
+    [InlineData("m?.WaitOne();")]
+    [InlineData("if (m != null) { m.WaitOne(); }")]
+    public Task NoCodeFixWhenTheMutexIsDeclaredNullable(string takeLock) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+#nullable enable
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, Mutex? m)
+    {
+        " + takeLock + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    // The compiler warns that the Mutex may be null (CS8602) and types the receiver "Mutex?": still a Mutex.
+    [Theory]
+    [InlineData("m.WaitOne();")]
+    [InlineData("WaitHandle? handle = m; handle.WaitOne();")]
+    public Task NoCodeFixWhenTheMutexMayBeNull(string takeLock) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyNoFixAsync(
+            ThreadingUsings + @"
+#nullable enable
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, Mutex? m)
+    {
+        " + takeLock + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}",
+            allowedCompilerDiagnostics: ["CS1998", "CS8602"]);
+
+    // Only an owned Mutex is a lock taken here; creating one isn't.
+    [Theory]
+    [InlineData("new Mutex()")]
+    [InlineData("new Mutex(false)")]
+    [InlineData("new Mutex(false, \"name\")")]
+    public Task CodeFixWhenTheMutexIsNotInitiallyOwned(string mutex) =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        using var m = " + mutex + @";
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        using var m = " + mutex + @";
+        var value = await input;
+        return value.IfNone(0);
+    }
+}");
+
+    // The guard reads one member. A lock taken by another member (a callee) isn't seen; the docs say so.
+    [Fact]
+    public Task CodeFixWhenAnotherMemberTakesTheLock() =>
         VerifyCodeFixAsync(
             ThreadingUsings + @"
 public class Sample
 {
     private static readonly object Gate = new object();
 
+    private static void Acquire() => Monitor.Enter(Gate);
+
     public async Task<int> RunAsync(Task<Option<int>> input)
     {
-        Action take = () => Monitor.Enter(Gate);
         var value = input[|.Result|];
         return value.IfNone(0);
     }
@@ -947,11 +1057,312 @@ public class Sample
 {
     private static readonly object Gate = new object();
 
+    private static void Acquire() => Monitor.Enter(Gate);
+
     public async Task<int> RunAsync(Task<Option<int>> input)
     {
-        Action take = () => Monitor.Enter(Gate);
         var value = await input;
         return value.IfNone(0);
+    }
+}");
+
+    // D7 (BS2-FX-005): after an await the rest of the member can run on another thread, which has its own copy
+    // of a [ThreadStatic] field and of a ThreadLocal<T> value.
+    [Theory]
+    [InlineData("Depth++;")]
+    [InlineData("var depth = Depth;")]
+    [InlineData("Sample.Depth = 1;")]
+    [InlineData("Local.Value++;")]
+    [InlineData("var depth = Local.Value;")]
+    [InlineData("void Push() => Depth++; Push();")]
+    [InlineData("Action push = () => Local.Value++; push();")]
+    public Task NoCodeFixInMemberThatTouchesThreadLocalState(string touch) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    [ThreadStatic]
+    public static int Depth;
+
+    private static readonly ThreadLocal<int> Local = new ThreadLocal<int>();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + touch + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    // AsyncLocal<T> follows the async flow across threads, so it is what the docs point to.
+    [Fact]
+    public Task CodeFixInMemberThatTouchesAsyncLocalState() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly AsyncLocal<int> Depth = new AsyncLocal<int>();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Depth.Value++;
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly AsyncLocal<int> Depth = new AsyncLocal<int>();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Depth.Value++;
+        var value = await input;
+        return value.IfNone(0);
+    }
+}");
+
+    private const string CollectionUsings = "using System;\nusing System.Collections.Generic;\n" + Usings;
+
+    // BS2-FX-001: nothing can wait for an async function that returns void. While it blocks, it finishes before
+    // its caller goes on; with an await it returns at the await and the caller goes on without the result.
+    [Theory]
+    [InlineData("items.ForEach(async x => { total += Load(x)[|.Result|].IfNone(0); });")]
+    [InlineData("Action<int> add = async x => { total += Load(x)[|.Result|].IfNone(0); }; items.ForEach(add);")]
+    [InlineData("Action<int> add = async x => total += Load(x)[|.Result|].IfNone(0); items.ForEach(add);")]
+    [InlineData("Action<int> add = async delegate (int x) { total += Load(x)[|.Result|].IfNone(0); }; items.ForEach(add);")]
+    [InlineData("async void Add(int x) { total += Load(x)[|.Result|].IfNone(0); } items.ForEach(Add);")]
+    public Task NoCodeFixInAsyncVoidFunction(string statement) =>
+        VerifyNoFixAsync(CollectionUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public int Sum(List<int> items)
+    {
+        var total = 0;
+        " + statement + @"
+        return total;
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixInAsyncVoidMethod() =>
+        VerifyNoFixAsync(CollectionUsings + @"
+public class Sample
+{
+    private int _total;
+
+    public async void OnLoaded(object sender, EventArgs e, Task<Option<int>> input)
+    {
+        _total += input[|.Result|].IfNone(0);
+    }
+}");
+
+    // The caller can wait for a lambda that returns a Task, so the fix stays.
+    [Fact]
+    public Task CodeFixInAsyncLambdaThatReturnsTask() =>
+        VerifyCodeFixAsync(
+            CollectionUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public Func<int, Task<int>> Loader() => async x => Load(x)[|.Result|].IfNone(0);
+}",
+            CollectionUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public Func<int, Task<int>> Loader() => async x => (await Load(x)).IfNone(0);
+}");
+
+    // BS2-FX-003 / BS2-RS-001: a directive between the task and the blocking member belongs to another build
+    // configuration (or to this one), and the compile check only sees the configuration the fix runs in.
+    [Theory]
+    [InlineData("")]
+    [InlineData("#define BOUNDED\n")]
+    public Task NoCodeFixWhenADirectiveSitsInsideTheBlockingCall(string define) =>
+        VerifyNoFixAsync(define + ThreadingUsings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        return input
+#if BOUNDED
+            .WaitAsync(TimeSpan.FromMilliseconds(100))
+#endif
+            [|.Result|];
+    }
+}");
+
+    [Theory]
+    [InlineData("[|.Wait()|]")]
+    [InlineData("[|.GetAwaiter().GetResult()|]")]
+    public Task NoCodeFixWhenADirectiveSitsBeforeWaitOrGetResult(string blocking) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        input
+#if BOUNDED
+            .WaitAsync(TimeSpan.FromMilliseconds(100))
+#endif
+            " + blocking + @";
+    }
+}");
+
+    // The same rule for a directive anywhere in the replaced call: the fix doesn't move code that holds one.
+    [Fact]
+    public Task NoCodeFixWhenADirectiveSitsInsideTheTaskExpression() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public async Task<Option<int>> RunAsync()
+    {
+        return Load(
+#if BOUNDED
+            1
+#else
+            2
+#endif
+            )[|.Result|];
+    }
+}");
+
+    // A directive before the statement isn't part of the call, and the fix leaves it where it is.
+    [Fact]
+    public Task CodeFixKeepsDirectivesBeforeTheStatement() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Count;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+#if AUDIT
+        Count++;
+#endif
+#pragma warning disable CS0168
+        input[|.Wait()|];
+#pragma warning restore CS0168
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Count;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+#if AUDIT
+        Count++;
+#endif
+#pragma warning disable CS0168
+        await input;
+#pragma warning restore CS0168
+    }
+}");
+
+    // BS2-FX-003: comments between the task and the blocking member survive. Only the member goes.
+    [Fact]
+    public Task CodeFixKeepsInlineCommentBetweenTaskAndBlockingMember() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var value = input /* started by the caller */ [|.GetAwaiter().GetResult()|];
+        return value;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var value = await input /* started by the caller */;
+        return value;
+    }
+}");
+
+    [Fact]
+    public Task CodeFixKeepsLineCommentBetweenTaskAndBlockingMember() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var value = input // started by the caller
+            [|.Result|]; // block
+        return value;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var value = await input // started by the caller
+            ; // block
+        return value;
+    }
+}");
+
+    [Fact]
+    public Task CodeFixKeepsCommentsInsideParenthesizedAwait() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(Task<Option<int>> input)
+    {
+        return input /* started by the caller */ [|.Result|] /* done */ .IsSome;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public async Task<bool> RunAsync(Task<Option<int>> input)
+    {
+        return (await input /* started by the caller */) /* done */ .IsSome;
+    }
+}");
+
+    // A task spread over several lines keeps its own layout and comments.
+    [Fact]
+    public Task CodeFixKeepsTheTaskExpressionAsWritten() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int first, int second) => Task.FromResult<Option<int>>(first + second);
+
+    public async Task<Option<int>> RunAsync()
+    {
+        return Load(
+            1, // first
+            2)
+            [|.Result|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int first, int second) => Task.FromResult<Option<int>>(first + second);
+
+    public async Task<Option<int>> RunAsync()
+    {
+        return await Load(
+            1, // first
+            2);
     }
 }");
 
