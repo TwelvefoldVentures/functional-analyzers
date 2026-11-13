@@ -87,7 +87,7 @@ public async Task<Either<Error, int>> RunAsync(Task<Either<Error, int>> input)
 }
 ```
 
-Only tasks of LanguageExt types are flagged. For blocking on plain tasks, use [VSTHRD002](https://github.com/microsoft/vs-threading/blob/main/doc/analyzers/VSTHRD002.md).
+Only tasks of LanguageExt types are flagged. For blocking on plain tasks, use [VSTHRD002](https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html).
 
 ### TFT001: test names without underscores (optional)
 
