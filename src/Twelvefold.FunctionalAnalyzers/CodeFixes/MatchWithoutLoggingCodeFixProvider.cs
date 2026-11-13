@@ -21,9 +21,10 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// success handler it is the success value, which can hold data that doesn't belong in a log.
 /// </para>
 /// <para>
-/// The edit adds one statement and touches nothing else: comments and preprocessor directives before the
-/// <c>return</c> stay with it (copying them could run an inactive <c>#if</c> block twice), and new lines use the
-/// document's line endings.
+/// In a block body the edit adds one statement and touches nothing else: comments and preprocessor directives
+/// before the <c>return</c> stay with it (copying them could run an inactive <c>#if</c> block twice), and new
+/// lines use the document's line endings. An expression body has to become a block, which rebuilds the lambda,
+/// so a lambda with a preprocessor directive inside it gets no fix (see <see cref="Directives"/>).
 /// </para>
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MatchWithoutLoggingCodeFixProvider))]
@@ -58,6 +59,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         if (!IsWholeReturnedValue(leftExpression, lambda))
         {
             return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
+        }
+
+        if (lambda.Body is ExpressionSyntax && Directives.Inside(lambda))
+        {
+            return; // the lambda is rebuilt as a block, and an #if, #pragma, #nullable or #line in it can't be moved safely
         }
 
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can

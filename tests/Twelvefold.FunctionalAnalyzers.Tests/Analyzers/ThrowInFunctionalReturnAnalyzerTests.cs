@@ -673,6 +673,140 @@ public class Sample
     public Either<Error, int> Run(int x) => x > 0 ? x : /* why */ Left<Error, int>(Error.New(new ArgumentException(""neg"")));
 }");
 
+    // BS2-RS-003: an inactive #if block between throw and the exception is code in another configuration.
+    [Fact]
+    public Task NoCodeFixWhenAnInactiveDirectiveBlockSitsInsideThrowStatement() =>
+        VerifyNoFixAsync(Usings + @"
+public static class Errors
+{
+    public static Exception Last;
+}
+
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x > 0)
+        {
+            return x;
+        }
+
+        [|throw
+#if TRACE_ERRORS
+            Errors.Last =
+#endif
+            new ArgumentException(""x"");|]
+    }
+}");
+
+    // BS2-FX-006: with a comment beside it the #if/#else was kept, but only the active branch was converted,
+    // so the other configuration stopped compiling (CS0029). Either configuration can be the active one.
+    [Theory]
+    [InlineData("", "new ArgumentException(\"debug\");", "new InvalidOperationException(\"release\")|];")]
+    [InlineData("#define DEBUG\n", "new ArgumentException(\"debug\")|];", "new InvalidOperationException(\"release\");")]
+    public Task NoCodeFixWhenThrowExpressionSpansConditionalBranches(string define, string whenDebug, string otherwise) =>
+        VerifyNoFixAsync(define + Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x) =>
+        x > 0
+            ? x
+            : [|throw // reason
+#if DEBUG
+                " + whenDebug + @"
+#else
+                " + otherwise + @"
+#endif
+}");
+
+    [Theory]
+    [InlineData("", "new ArgumentException(\"debug\");", "new InvalidOperationException(\"release\");|]")]
+    [InlineData("#define DEBUG\n", "new ArgumentException(\"debug\");|]", "new InvalidOperationException(\"release\");")]
+    public Task NoCodeFixWhenThrowStatementSpansConditionalBranches(string define, string whenDebug, string otherwise) =>
+        VerifyNoFixAsync(define + Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+            [|throw // reason
+#if DEBUG
+                " + whenDebug + @"
+#else
+                " + otherwise + @"
+#endif
+        return x;
+    }
+}");
+
+    // The same rule for a directive anywhere in the throw: the fix doesn't rewrite code that holds one.
+    [Fact]
+    public Task NoCodeFixWhenADirectiveSitsInsideTheException() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            [|throw new ArgumentException(
+#if DEBUG
+                ""debug""
+#else
+                ""release""
+#endif
+                );|]
+        }
+
+        return x;
+    }
+}");
+
+    // A directive before the throw isn't part of it, and the fix leaves it where it is.
+    [Fact]
+    public Task CodeFixKeepsDirectivesBeforeTheThrow() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public static int Count;
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+#if AUDIT
+            Count++;
+#endif
+#pragma warning disable CS0168
+            [|throw new ArgumentOutOfRangeException(nameof(x));|]
+#pragma warning restore CS0168
+        }
+
+        return x;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public static int Count;
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+#if AUDIT
+            Count++;
+#endif
+#pragma warning disable CS0168
+            return Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))));
+#pragma warning restore CS0168
+        }
+
+        return x;
+    }
+}");
+
     // BS-FN-009: Nullable<T> around a LanguageExt struct (Either is a struct in v4, a class in v5).
     [Theory]
     [InlineData("Option<int>?")]

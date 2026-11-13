@@ -20,7 +20,8 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// </list>
 /// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
 /// LanguageExt types) gets no fix; the diagnostic still reports. So does a throw inside a <c>try</c> block with
-/// <c>catch</c> clauses in the same function: a return would skip the catch that the throw runs.
+/// <c>catch</c> clauses in the same function: a return would skip the catch that the throw runs. And so does a
+/// throw with a preprocessor directive inside it (see <see cref="Directives"/>).
 /// Each kind of failure has its own equivalence key, so Fix All for "Return Left" doesn't also apply the Option fix,
 /// which drops the exception.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
@@ -62,6 +63,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (IsInsideTryWithCatch(exceptionExpression))
         {
             return; // the method's own catch handles this throw; a return would skip it
+        }
+
+        if (Directives.Inside((SyntaxNode?)throwStatement ?? throwExpression!))
+        {
+            return; // "throw #if X a #else b #endif": only the active branch would be converted, the other left broken
         }
 
         var position = exceptionExpression.SpanStart;

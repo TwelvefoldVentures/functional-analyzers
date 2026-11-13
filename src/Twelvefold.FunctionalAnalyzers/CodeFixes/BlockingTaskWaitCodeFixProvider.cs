@@ -5,19 +5,30 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 
 /// <summary>
 /// Rewrites <c>task.Result</c>, <c>task.Wait()</c> and <c>task.GetAwaiter().GetResult()</c> to <c>await task</c>,
-/// parenthesized when the result is used as a receiver. <c>Wait(timeout)</c> gets no fix.
+/// parenthesized when the result is used as a receiver. <c>Wait(timeout)</c> gets no fix. The task is kept as
+/// written, with its comments; only the blocking member goes.
 /// Offered only inside an async method, local function or lambda: making a synchronous member async
 /// changes its signature and every caller, which is not a safe automatic fix. Also not offered where the
 /// compiler rejects the await (see <see cref="CompileCheck"/>), or where the await compiles but behaves
-/// differently: a catch in the same function that looks at <c>AggregateException</c> (which <c>.Result</c> and
-/// <c>.Wait()</c> throw and <c>await</c> doesn't), and a function that takes a lock that must be released on the
-/// thread that took it (the code after an await can run on another thread).
+/// differently:
+/// <list type="bullet">
+/// <item>an async function that returns <c>void</c> (an async lambda passed as an <c>Action</c>, an
+/// <c>async void</c> method): while it blocks, it finishes before its caller goes on; with an await it returns
+/// at the await and nothing can wait for the rest;</item>
+/// <item>a catch in the same function that looks at <c>AggregateException</c> (which <c>.Result</c> and
+/// <c>.Wait()</c> throw and <c>await</c> doesn't);</item>
+/// <item>a member that takes a lock that must be released on the thread that took it, or that uses a
+/// <c>[ThreadStatic]</c> field or <c>ThreadLocal&lt;T&gt;.Value</c> (the code after an await can run on another
+/// thread);</item>
+/// <item>a blocking call with a preprocessor directive inside it (see <see cref="Directives"/>).</item>
+/// </list>
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BlockingTaskWaitCodeFixProvider))]
 [Shared]
@@ -53,20 +64,33 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
         }
 
-        if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true })
+        if (Directives.Inside(blockingCall))
+        {
+            return; // "task #if X .WaitAsync(…) #endif .Result": the edit would drop or split another configuration's code
+        }
+
+        // Not an async function that returns void. While it blocks, such a function finishes before its caller
+        // goes on (List.ForEach(async x => … .Result …) sees every result); with an await it returns at the await,
+        // and nothing can wait for the rest.
+        if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true, ReturnsVoid: false })
         {
             return;
         }
 
-        var functionNodes = FunctionNodes(blockingCall);
-        if (UsesReferences(functionNodes, semanticModel, context.CancellationToken))
+        if (UsesReferences(FunctionNodes(blockingCall), semanticModel, context.CancellationToken))
         {
             return; // a Span, ref local or ref return live across the new await only fails at emit (see CompileCheck)
         }
 
-        if (TakesThreadAffineLock(functionNodes, semanticModel, context.CancellationToken))
+        var memberNodes = MemberNodes(blockingCall);
+        if (TakesThreadAffineLock(memberNodes, semanticModel, context.CancellationToken))
         {
             return; // Monitor.Exit after the await can run on another thread and throw SynchronizationLockException
+        }
+
+        if (UsesThreadLocalState(memberNodes, semanticModel, context.CancellationToken))
+        {
+            return; // "_depth++; … await …; _depth--;" would count on two threads, each with its own copy
         }
 
         if (throwsAggregate && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))
@@ -74,13 +98,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // .Result throws AggregateException, await throws the inner exception: a catch can match differently
         }
 
-        var awaitExpression = SyntaxFactory.ParseExpression($"await {taskExpression.WithoutTrivia()}");
-        if (NeedsParentheses(blockingCall))
-        {
-            awaitExpression = SyntaxFactory.ParenthesizedExpression(awaitExpression);
-        }
-
-        var changed = context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, awaitExpression.WithTriviaFrom(blockingCall)));
+        var changed = context.Document.WithSyntaxRoot(root.ReplaceNode(blockingCall, Await(blockingCall, taskExpression)));
 
         // C# forbids await in a lock body, a catch filter, an unsafe context and later query clauses, among others.
         if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
@@ -94,6 +112,59 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 createChangedDocument: _ => Task.FromResult(changed),
                 equivalenceKey: nameof(BlockingTaskWaitCodeFixProvider)),
             context.Diagnostics);
+    }
+
+    /// <summary>
+    /// <c>await</c> in front of the task node itself, not of its text parsed again, so the task stays as written:
+    /// its line breaks and the comments inside it. The blocking member's own tokens go. A comment between the task
+    /// and the end of that member ("task /* why */ .Result") stays behind the task with the trivia around it; with
+    /// no comment there, the white space and line breaks go with the member.
+    /// </summary>
+    private static ExpressionSyntax Await(ExpressionSyntax blockingCall, ExpressionSyntax taskExpression)
+    {
+        var memberTokens = blockingCall.DescendantTokens().Where(token => token.SpanStart >= taskExpression.Span.End).ToList();
+        var between = taskExpression.GetTrailingTrivia();
+        for (var i = 0; i < memberTokens.Count; i++)
+        {
+            between = between.AddRange(memberTokens[i].LeadingTrivia);
+            if (i < memberTokens.Count - 1)
+            {
+                between = between.AddRange(memberTokens[i].TrailingTrivia); // the last token's is the call's own
+            }
+        }
+
+        var kept = between.Any(IsComment) ? WithoutSpaceAtEndOfLine(between) : SyntaxFactory.TriviaList();
+        var after = blockingCall.GetTrailingTrivia();
+        var parenthesize = NeedsParentheses(blockingCall);
+
+        ExpressionSyntax awaitExpression = SyntaxFactory.AwaitExpression(
+            SyntaxFactory.Token(SyntaxKind.AwaitKeyword).WithTrailingTrivia(SyntaxFactory.Space),
+            taskExpression.WithoutLeadingTrivia().WithTrailingTrivia(parenthesize ? kept : kept.AddRange(after)));
+        if (parenthesize)
+        {
+            awaitExpression = SyntaxFactory.ParenthesizedExpression(awaitExpression).WithTrailingTrivia(after);
+        }
+
+        return awaitExpression.WithLeadingTrivia(blockingCall.GetLeadingTrivia());
+    }
+
+    private static bool IsComment(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia);
+
+    /// <summary>
+    /// Drops the white space at the end of the list when it follows a comment on the same line
+    /// ("task /* why */ .Result" becomes "await task /* why */"). After a line break it is the indentation of
+    /// what comes next, and stays.
+    /// </summary>
+    private static SyntaxTriviaList WithoutSpaceAtEndOfLine(SyntaxTriviaList trivia)
+    {
+        var end = trivia.Count;
+        while (end > 0 && trivia[end - 1].IsKind(SyntaxKind.WhitespaceTrivia))
+        {
+            end--;
+        }
+
+        return end > 0 && trivia[end - 1].IsKind(SyntaxKind.EndOfLineTrivia) ? trivia : SyntaxFactory.TriviaList(trivia.Take(end));
     }
 
     /// <summary>
@@ -176,52 +247,94 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// True when the function calls a lock API whose release must happen on the thread that took the lock:
-    /// Monitor, Mutex (also through a WaitHandle, WaitAll or WaitAny), ReaderWriterLock, ReaderWriterLockSlim,
-    /// SpinLock and System.Threading.Lock. The compiler only
+    /// The nodes of the whole member around <paramref name="node"/>: the method, constructor, property or field
+    /// declaration, with every lambda and local function in it. Top-level statements count as one member, the file
+    /// without the types declared in it.
+    /// <para>
+    /// The thread checks read all of it, not just the function that holds the blocking call. A lock taken in a
+    /// local function ("void Acquire() => Monitor.Enter(gate);") is taken by the member that calls it, and which
+    /// function calls which isn't worked out: these APIs are rare, so staying out of a few safe members costs
+    /// little. Other members (callees) aren't read.
+    /// </para>
+    /// </summary>
+    private static IReadOnlyList<SyntaxNode> MemberNodes(SyntaxNode node)
+    {
+        var member = node.Ancestors().FirstOrDefault(ancestor => ancestor
+            is CompilationUnitSyntax
+            or (MemberDeclarationSyntax and not GlobalStatementSyntax));
+
+        return member is null
+            ? Array.Empty<SyntaxNode>()
+            : member.DescendantNodes(child => child == member || child is not BaseTypeDeclarationSyntax).ToList();
+    }
+
+    /// <summary>
+    /// True when the member calls a lock API whose release must happen on the thread that took the lock:
+    /// Monitor, Mutex (WaitOne, also through a WaitHandle, WaitAll or WaitAny, and a Mutex created already owned),
+    /// ReaderWriterLock, ReaderWriterLockSlim, SpinLock and System.Threading.Lock. The compiler only
     /// rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
     /// </summary>
-    private static bool TakesThreadAffineLock(IReadOnlyList<SyntaxNode> functionNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
-        functionNodes.OfType<InvocationExpressionSyntax>().Any(invocation =>
+    private static bool TakesThreadAffineLock(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        memberNodes.Any(node => node switch
         {
-            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol method)
-            {
-                return false;
-            }
-
-            var name = method.Name;
-            switch (method.ContainingType?.ToDisplayString())
-            {
-                case "System.Threading.Monitor":
-                case "System.Threading.SpinLock":
-                    return name is "Enter" or "TryEnter";
-                case "System.Threading.Lock":
-                    return name is "Enter" or "TryEnter" or "EnterScope";
-                case "System.Threading.ReaderWriterLockSlim":
-                    return name.StartsWith("Enter", StringComparison.Ordinal) || name.StartsWith("TryEnter", StringComparison.Ordinal);
-                case "System.Threading.ReaderWriterLock":
-                    return name.StartsWith("Acquire", StringComparison.Ordinal) || name is "UpgradeToWriterLock" or "RestoreLock";
-                case "System.Threading.WaitHandle":
-                    // Only a Mutex is owned by a thread. WaitOne is declared on WaitHandle, so the receiver's static
-                    // type decides: a Mutex, or a plain WaitHandle that may hold one. WaitAll, WaitAny and
-                    // SignalAndWait can acquire a Mutex among their handles.
-                    return name is "WaitAll" or "WaitAny" or "SignalAndWait"
-                        || (name == "WaitOne"
-                            && invocation.Expression is MemberAccessExpressionSyntax memberAccess
-                            && MayBeMutex(semanticModel.GetTypeInfo(memberAccess.Expression, cancellationToken).Type));
-                default:
-                    return false;
-            }
+            InvocationExpressionSyntax invocation => TakesLock(invocation, semanticModel, cancellationToken),
+            BaseObjectCreationExpressionSyntax creation =>
+                semanticModel.GetOperation(creation, cancellationToken) is IObjectCreationOperation { Constructor: { } constructor, Arguments: var arguments }
+                && IsMutex(constructor.ContainingType)
+                && OwnsMutexFromTheStart(arguments),
+            _ => false,
         });
 
+    private static bool TakesLock(InvocationExpressionSyntax invocation, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        if (semanticModel.GetOperation(invocation, cancellationToken) is not IInvocationOperation { TargetMethod: var method } operation)
+        {
+            return false;
+        }
+
+        var name = method.Name;
+        switch (method.ContainingType?.ToDisplayString())
+        {
+            case "System.Threading.Monitor":
+            case "System.Threading.SpinLock":
+                return name is "Enter" or "TryEnter";
+            case "System.Threading.Lock":
+                return name is "Enter" or "TryEnter" or "EnterScope";
+            case "System.Threading.ReaderWriterLockSlim":
+                return name.StartsWith("Enter", StringComparison.Ordinal) || name.StartsWith("TryEnter", StringComparison.Ordinal);
+            case "System.Threading.ReaderWriterLock":
+                return name.StartsWith("Acquire", StringComparison.Ordinal) || name is "UpgradeToWriterLock" or "RestoreLock";
+            case "System.Threading.WaitHandle":
+                // Only a Mutex is owned by a thread. WaitOne is declared on WaitHandle, so the receiver's static
+                // type decides: a Mutex, or a plain WaitHandle that may hold one. The operation's instance is the
+                // receiver however the call is written ("m.WaitOne()", "m?.WaitOne()", "m!.WaitOne()"). WaitAll,
+                // WaitAny and SignalAndWait can acquire a Mutex among their handles.
+                return name is "WaitAll" or "WaitAny" or "SignalAndWait"
+                    || (name == "WaitOne" && MayBeMutex(operation.Instance?.Type));
+            case "System.Threading.MutexAcl":
+                return name == "Create" && OwnsMutexFromTheStart(operation.Arguments);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// True for <c>new Mutex(true)</c>, <c>new Mutex(true, name, out created)</c> and <c>MutexAcl.Create(true, …)</c>:
+    /// the creating thread owns the mutex unless <c>initiallyOwned</c> is the constant <c>false</c>.
+    /// </summary>
+    private static bool OwnsMutexFromTheStart(ImmutableArray<IArgumentOperation> arguments) =>
+        arguments.Any(argument =>
+            argument.Parameter?.Name == "initiallyOwned"
+            && argument.Value.ConstantValue is not { HasValue: true, Value: false });
+
     private static bool MayBeMutex(ITypeSymbol? type) =>
-        type?.ToDisplayString() == "System.Threading.WaitHandle" || IsMutex(type);
+        IsNamed(type, "System.Threading.WaitHandle") || IsMutex(type);
 
     private static bool IsMutex(ITypeSymbol? type)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
-            if (current.ToDisplayString() == "System.Threading.Mutex")
+            if (IsNamed(current, "System.Threading.Mutex"))
             {
                 return true;
             }
@@ -229,6 +342,24 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
         return false;
     }
+
+    /// <summary>Compares the type without its nullable annotation: a <c>Mutex?</c> is displayed as "System.Threading.Mutex?".</summary>
+    private static bool IsNamed(ITypeSymbol? type, string fullName) =>
+        type?.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString() == fullName;
+
+    /// <summary>
+    /// True when the member reads or writes a <c>[ThreadStatic]</c> field or <c>ThreadLocal&lt;T&gt;.Value</c>.
+    /// Each thread has its own copy, so code that pairs a write before the blocking call with one after it
+    /// ("_depth++; … ; _depth--;") would touch two different copies once the rest runs on another thread.
+    /// <c>AsyncLocal&lt;T&gt;</c> follows the async flow and isn't affected.
+    /// </summary>
+    private static bool UsesThreadLocalState(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        memberNodes.OfType<SimpleNameSyntax>().Any(name => semanticModel.GetSymbolInfo(name, cancellationToken).Symbol switch
+        {
+            IFieldSymbol field => field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == "System.ThreadStaticAttribute"),
+            IPropertySymbol { Name: "Value" } property => property.ContainingType?.OriginalDefinition.ToDisplayString() == "System.Threading.ThreadLocal<T>",
+            _ => false,
+        });
 
     /// <summary>
     /// True when the call sits in the <c>try</c> block of a try statement, in the same function, with a catch
