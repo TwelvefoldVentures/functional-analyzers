@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Asserts the analyzer package has exactly the expected shape:
-#   - payload: the analyzer DLL under analyzers/dotnet/cs, the README, the icon (once added)
+#   - payload: the analyzer DLL under analyzers/dotnet/cs, the README and the icon
 #   - no lib/ or ref/ folder, no package dependencies
 #   - license expression, repository metadata, developmentDependency
 # Usage: eng/check-package.sh artifacts/Twelvefold.FunctionalAnalyzers.<version>.nupkg
@@ -13,8 +13,7 @@ fail() { echo "check-package: FAIL: $*" >&2; exit 1; }
 mapfile -t files < <(unzip -Z1 "$nupkg" \
   | grep -vE '^(_rels/|package/services/|\[Content_Types\]\.xml$|[^/]+\.nuspec$)' | sort)
 
-expected=("README.md" "analyzers/dotnet/cs/Twelvefold.FunctionalAnalyzers.dll")
-if unzip -Z1 "$nupkg" | grep -qx 'icon.png'; then expected+=("icon.png"); fi
+expected=("README.md" "analyzers/dotnet/cs/Twelvefold.FunctionalAnalyzers.dll" "icon.png")
 mapfile -t expected < <(printf '%s\n' "${expected[@]}" | sort)
 
 if [[ "${files[*]}" != "${expected[*]}" ]]; then
@@ -28,6 +27,7 @@ grep -q '<license type="expression">Apache-2.0</license>' <<<"$nuspec" || fail "
 grep -q '<developmentDependency>true</developmentDependency>' <<<"$nuspec" || fail "not marked developmentDependency"
 grep -q '<repository type="git" url="https://github.com/TwelvefoldVentures/functional-analyzers"' <<<"$nuspec" || fail "repository metadata missing"
 grep -q '<readme>README.md</readme>' <<<"$nuspec" || fail "readme not declared"
+grep -q '<icon>icon.png</icon>' <<<"$nuspec" || fail "icon not declared"
 if grep -q '<dependency ' <<<"$nuspec"; then fail "package declares dependencies"; fi
 
 echo "check-package: OK ($(basename "$nupkg"): ${files[*]})"

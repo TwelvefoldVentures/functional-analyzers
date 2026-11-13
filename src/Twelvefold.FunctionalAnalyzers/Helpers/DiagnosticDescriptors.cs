@@ -10,7 +10,7 @@ internal static class DiagnosticDescriptors
     public static DiagnosticDescriptor ThrowInFunctionalReturn { get; } = new(
         id: RuleIdentifiers.ThrowInFunctionalReturn,
         title: "Avoid throwing inside functional return types",
-        messageFormat: "Do not throw inside a member that returns a LanguageExt type; return a failure instead",
+        messageFormat: "Do not throw inside {0} that returns a LanguageExt type; return a failure instead",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
@@ -42,12 +42,12 @@ internal static class DiagnosticDescriptors
 
     public static DiagnosticDescriptor TestMethodNaming { get; } = new(
         id: RuleIdentifiers.TestMethodNaming,
-        title: "Test methods should use PascalCase without underscores",
-        messageFormat: "Test method '{0}' should use PascalCase without underscores",
+        title: "Test method names should not contain underscores",
+        messageFormat: "Test method '{0}' should not contain underscores",
         category: "Naming",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: false,
-        description: "Optional house-style rule, off by default. Test methods (xUnit, NUnit, MSTest) use PascalCase names without underscores. Turn it on with dotnet_diagnostic.TFT001.severity = warning.",
+        description: "Optional house-style rule, off by default. Test method names (xUnit, NUnit, MSTest) contain no underscores. Turn it on with dotnet_diagnostic.TFT001.severity = warning.",
         helpLinkUri: HelpBase + RuleIdentifiers.TestMethodNaming + ".md"
     );
 }

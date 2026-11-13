@@ -1105,4 +1105,61 @@ public class Sample
         return value.IfNone(0);
     }
 }");
+
+    // PR #10 review: only a call blocks. Converting Wait or GetResult to a delegate doesn't.
+    [Fact]
+    public Task DoesNotReportMethodGroups() =>
+        VerifyNoDiagnosticAsync("using System;\n" + Usings + @"
+public class Sample
+{
+    public Action Waiter(Task<Option<int>> input) => input.Wait;
+
+    public Func<Option<int>> Getter(Task<Option<int>> input) => input.GetAwaiter().GetResult;
+}");
+
+    // PR #10 review: GetResult counts only as task.GetAwaiter().GetResult(). An awaiter held in a field or variable
+    // is how a custom awaiter forwards to the task's, after the task has finished, and that doesn't block.
+    [Fact]
+    public Task DoesNotReportGetResultOnAStoredAwaiter() =>
+        VerifyNoDiagnosticAsync("using System;\nusing System.Runtime.CompilerServices;\n" + Usings + @"
+public readonly struct ForwardingAwaiter : INotifyCompletion
+{
+    private readonly TaskAwaiter<Option<int>> _inner;
+
+    public ForwardingAwaiter(Task<Option<int>> task) => _inner = task.GetAwaiter();
+
+    public bool IsCompleted => _inner.IsCompleted;
+
+    public Option<int> GetResult() => _inner.GetResult();
+
+    public void OnCompleted(Action continuation) => _inner.OnCompleted(continuation);
+}");
+
+    // PR #11 review (P1): parentheses or ! around the GetAwaiter() call don't hide it.
+    [Fact]
+    public Task ReportsGetResultThroughParenthesesAndNullForgiving() =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Option<int> Parenthesized(Task<Option<int>> input) => (input.GetAwaiter())[|.GetResult()|];
+
+    public Option<int> NullForgiving(Task<Option<int>> input) => input.GetAwaiter()![|.GetResult()|];
+}");
+
+    // PR #11 review: an awaiter in a local or parameter blocks like the chained call. Only an awaiter kept in a field
+    // (a custom awaiter forwarding once the task is done) isn't reported.
+    [Fact]
+    public Task ReportsGetResultOnAwaiterInLocalOrParameter() =>
+        VerifyDiagnosticAsync("using System.Runtime.CompilerServices;\n" + Usings + @"
+public class Sample
+{
+    public Option<int> Local(Task<Option<int>> input)
+    {
+        var awaiter = input.GetAwaiter();
+        return awaiter[|.GetResult()|];
+    }
+
+    public Option<int> Parameter(TaskAwaiter<Option<int>> awaiter) => awaiter[|.GetResult()|];
+}");
 }

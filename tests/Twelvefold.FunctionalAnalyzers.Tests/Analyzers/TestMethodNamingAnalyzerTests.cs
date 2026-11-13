@@ -180,6 +180,9 @@ public class SampleTests
             enable: "TFT001");
 
         var diagnostic = Assert.Single(diagnostics);
-        Assert.Contains("'Verbatim_Name'", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        // BS-UX-007: the rule checks underscores, not PascalCase (PARSES_EMPTY becomes PARSESEMPTY), so it says so.
+        Assert.Equal(
+            "Test method 'Verbatim_Name' should not contain underscores",
+            diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

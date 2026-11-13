@@ -13,7 +13,10 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 /// Reports blocking on a Task or ValueTask whose result is a LanguageExt type: reading <c>Result</c> (member access,
 /// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
 /// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
-/// reported and a Task subclass is. Plain tasks are left to general-purpose analyzers such as VSTHRD002.
+/// reported and a Task subclass is. Wait and GetResult count only when called (a method group doesn't block), and
+/// GetResult only on <c>task.GetAwaiter()</c> or an awaiter in a local or parameter. An awaiter kept in a field is
+/// what a custom awaiter forwards to once the task has finished, so that isn't reported. Plain tasks are left to
+/// general-purpose analyzers such as VSTHRD002.
 /// <para>
 /// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it), and on a
 /// <c>ContinueWith</c> callback's own task parameter, which has already finished. The squiggle covers only the
@@ -58,6 +61,12 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             return; // most member accesses: skip before asking the semantic model
         }
 
+        var isCall = context.Node.Parent is InvocationExpressionSyntax call && call.Expression == context.Node;
+        if (name.Identifier.ValueText != "Result" && !isCall)
+        {
+            return; // "Action a = task.Wait;" converts a method group; nothing runs yet
+        }
+
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
         var symbol = semanticModel.GetSymbolInfo(name, cancellationToken).Symbol;
@@ -65,7 +74,8 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         {
             IPropertySymbol property => (IsTaskResult(property), receiver),
             IMethodSymbol { Name: "Wait" } wait => (IsTaskWait(wait) && IsLanguageExtTask(receiver, semanticModel, cancellationToken), receiver),
-            IMethodSymbol { Name: "GetResult" } getResult => (IsAwaiterGetResult(getResult), AwaiterReceiver(receiver)),
+            IMethodSymbol { Name: "GetResult" } getResult when BlocksOnAwaiter(receiver, semanticModel, cancellationToken) =>
+                (IsAwaiterGetResult(getResult), AwaiterReceiver(receiver)),
             _ => (false, null),
         };
 
@@ -127,10 +137,10 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// For <c>x.GetAwaiter().GetResult()</c> the <c>x</c>, and for <c>x?.GetAwaiter().GetResult()</c> the <c>x</c> of the
-    /// <c>?.</c>; for an awaiter held in a variable, nothing.
+    /// <c>?.</c>; for an awaiter held in a field or variable, nothing, and the call isn't reported.
     /// </summary>
     private static ExpressionSyntax? AwaiterReceiver(ExpressionSyntax? receiver) =>
-        receiver switch
+        Unwrap(receiver) switch
         {
             InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter } =>
                 getAwaiter.Expression,
@@ -139,7 +149,10 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             _ => null,
         };
 
-    /// <summary>Where <c>.GetAwaiter()</c> starts when <paramref name="receiver"/> is that call: its dot.</summary>
+    /// <summary>
+    /// Where <c>.GetAwaiter()</c> starts when <paramref name="receiver"/> is that call: its dot. Not through parentheses
+    /// or <c>!</c>, so the squiggle on <c>(t.GetAwaiter()).GetResult()</c> doesn't cross the parenthesis.
+    /// </summary>
     private static int? GetAwaiterStart(ExpressionSyntax? receiver) =>
         receiver switch
         {
@@ -149,6 +162,35 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
                 binding.SpanStart,
             _ => null,
         };
+
+    /// <summary>
+    /// True when GetResult is called on <c>task.GetAwaiter()</c> (also in parentheses or after <c>!</c>) or on an
+    /// awaiter in a local or parameter. Not for one kept in a field or property: that is how a custom awaiter forwards
+    /// to the task's awaiter once the task has finished.
+    /// </summary>
+    private static bool BlocksOnAwaiter(ExpressionSyntax? receiver, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        AwaiterReceiver(receiver) is not null
+        || (Unwrap(receiver) is { } awaiter
+            && semanticModel.GetSymbolInfo(awaiter, cancellationToken).Symbol is ILocalSymbol or IParameterSymbol);
+
+    /// <summary>Looks through parentheses and the null-forgiving <c>!</c>.</summary>
+    private static ExpressionSyntax? Unwrap(ExpressionSyntax? expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    expression = postfix.Operand;
+                    continue;
+                default:
+                    return expression;
+            }
+        }
+    }
 
     /// <summary>For the binding <c>.Result</c> in <c>t?.Result</c>, the <c>t</c>.</summary>
     private static ExpressionSyntax? ConditionalReceiver(MemberBindingExpressionSyntax binding)

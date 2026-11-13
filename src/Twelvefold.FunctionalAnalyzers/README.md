@@ -6,7 +6,7 @@ Roslyn analyzers and code fixes for C# written with [LanguageExt](https://github
 
 | Rule | What it flags | Default | Code fix |
 |---|---|---|---|
-| [TFP001](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP001.md) | `throw` inside a member that returns a LanguageExt type | Warning | Yes |
+| [TFP001](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP001.md) | `throw` inside a method, lambda or property that returns a LanguageExt type | Warning | Yes |
 | [TFP002](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP002.md) | A `Match` lambda that returns `Left` without logging | Warning | Yes, with a logger in scope |
 | [TFP003](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFP003.md) | `.Result`, `.Wait()` or `.GetAwaiter().GetResult()` (with or without `ConfigureAwait`) on a task of a LanguageExt type | Warning | Yes, in `async` members |
 | [TFT001](https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/TFT001.md) | Underscores in test method names | **Off** | Yes |
@@ -25,7 +25,15 @@ public Either<Error, User> FindUser(int id) =>
 
 ## Requirements
 
-The .NET 9 SDK or later, or Visual Studio 2022 17.12 or later (Roslyn 4.12). Your projects can target any framework. The package is a development dependency, so it adds nothing to your build output or your package's dependencies.
+The .NET 9 SDK or later, or Visual Studio 2022 17.12 or later (Roslyn 4.12). An older compiler, such as the .NET 8 SDK's, reports warning CS9057 and skips the rules. Your projects can target any framework. Generated code, including Razor `@code` blocks, isn't analyzed.
+
+The package is a development dependency, so it adds nothing to your build output. `dotnet add package` marks the reference private (`PrivateAssets="all"`), with or without central package management, and so does a `GlobalPackageReference`. If you write the reference by hand, for example in a `Directory.Build.props`, add that attribute yourself:
+
+```xml
+<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0" PrivateAssets="all" />
+```
+
+Without it, your packed library lists the analyzer as a dependency, and it runs on the code of every project that references yours.
 
 ## Configuring
 

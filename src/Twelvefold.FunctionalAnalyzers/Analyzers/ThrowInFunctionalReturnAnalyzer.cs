@@ -39,6 +39,19 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
 
         context.ReportDiagnostic(Diagnostic.Create(
             DiagnosticDescriptors.ThrowInFunctionalReturn,
-            context.Node.GetLocation()));
+            context.Node.GetLocation(),
+            FunctionKind(context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken))));
     }
+
+    /// <summary>What the message calls the function that decides, with its article: "a method", "an operator".</summary>
+    private static string FunctionKind(ISymbol? symbol) =>
+        symbol switch
+        {
+            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } => "a lambda",
+            IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "a local function",
+            IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "a property",
+            IPropertySymbol => "a property",
+            IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "an operator",
+            _ => "a method",
+        };
 }

@@ -14,7 +14,12 @@
          as a NuGet package. -->
     <NoWarn>$(NoWarn);RS1038;RS2003</NoWarn>
     <AssemblyTitle>Twelvefold Functional Analyzer Rules</AssemblyTitle>
-    <Description>Roslyn analyzers enforcing Twelvefold Ventures functional guardrails.</Description>
+    <Description>Roslyn analyzers and code fixes for C# written with LanguageExt (v4 and v5): no throw where a method returns Either, Option or Fin; log before passing a Left on from Match; await instead of blocking on a task of a LanguageExt type.</Description>
+    <PackageReleaseNotes>First public release. Changes: https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <!-- icon.png is a copy of the Twelvefold mark from the kit's brand-kit/icons/package-icon.png (128x128, rendered
+         from twelvefoldventures.com's favicon.svg). Packages aren't brand-kit consumers: refresh this copy by hand
+         when the mark changes. -->
+    <PackageIcon>icon.png</PackageIcon>
     <PackageId>Twelvefold.FunctionalAnalyzers</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Analyzer-only package: no lib/ folder and no dependencies for consumers. -->
@@ -38,6 +43,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="icon.png" Pack="true" PackagePath="/" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
   <ItemGroup>
