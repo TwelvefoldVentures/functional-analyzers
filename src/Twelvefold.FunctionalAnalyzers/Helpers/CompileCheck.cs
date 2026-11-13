@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
 
@@ -8,9 +9,9 @@ namespace Twelvefold.FunctionalAnalyzers.Helpers;
 /// await is legal, what a lambda can capture and which names clash, and copying them by hand into each fix
 /// kept missing cases.
 /// <para>
-/// This sees the errors the semantic model reports: syntax, declaration, binding and flow analysis. It doesn't
-/// see errors the compiler only reports while lowering during emit, such as CS4007 (a ref struct live across an
-/// await). A fix that can cause one of those still needs its own check.
+/// This sees the errors the semantic model reports for the edited text, reparsed: syntax, declaration, binding
+/// and flow analysis. It doesn't see errors the compiler only reports while lowering during emit, such as CS4007
+/// (a ref struct live across an await). A fix that can cause one of those still needs its own check.
 /// </para>
 /// </summary>
 internal static class CompileCheck
@@ -92,11 +93,21 @@ internal static class CompileCheck
     private static async Task<Dictionary<string, int>> CountErrorsAsync(Document document, CancellationToken cancellationToken)
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (semanticModel is null)
+
+        // Check what the user will get, the text, not the edited tree. An edit can put in a token whose text
+        // doesn't parse as that token (a renamed identifier "404Name"), or copy a directive as trivia (#endif),
+        // and the edited tree reports no error for either. Document.WithText with the same text keeps the tree
+        // (an incremental parse with no changes), so the text is parsed here.
+        var tree = await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false);
+        var compilation = await document.Project.GetCompilationAsync(cancellationToken).ConfigureAwait(false);
+        if (tree is null || compilation is null)
         {
             return counts;
         }
+
+        var text = await tree.GetTextAsync(cancellationToken).ConfigureAwait(false);
+        var reparsed = CSharpSyntaxTree.ParseText(text, (CSharpParseOptions)tree.Options, tree.FilePath, cancellationToken);
+        var semanticModel = compilation.ReplaceSyntaxTree(tree, reparsed).GetSemanticModel(reparsed);
 
         foreach (var diagnostic in semanticModel.GetDiagnostics(cancellationToken: cancellationToken))
         {

@@ -118,4 +118,30 @@ public partial class SampleTests
     [Xunit.Fact]
     public void AddsItem() { }
 }");
+
+    // BS-FX-005 / BS-RS-003: a leading digit isn't a valid identifier. BS-FX-006 / BS-RS-002: a name made only of
+    // underscores has no new name, and the provider threw ArgumentException (VS disables a provider that throws).
+    [Theory]
+    [InlineData("_404_ReturnsNotFound")]
+    [InlineData("_1")]
+    [InlineData("_")]
+    [InlineData("__")]
+    public Task NoCodeFixWhenNewNameIsNotAnIdentifier(string methodName) =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyNoFixAsync(TestClass("Xunit.Fact", methodName));
+
+    // BS-FX-015: the @ prefix isn't part of the name.
+    [Theory]
+    [InlineData("@class_name", "ClassName")]
+    [InlineData("@this_", "This")]
+    public Task CodeFixConvertsEscapedName(string methodName, string expected) =>
+        AnalyzerVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>
+            .VerifyCodeFixAsync(
+                TestClass("Xunit.Fact", methodName),
+                FrameworkStubs + $@"
+public class SampleTests
+{{
+    [Xunit.Fact]
+    public void {expected}() {{ }}
+}}");
 }

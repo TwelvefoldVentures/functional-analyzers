@@ -21,7 +21,7 @@ internal static class DiagnosticDescriptors
     public static DiagnosticDescriptor MatchWithoutLogging { get; } = new(
         id: RuleIdentifiers.MatchWithoutLogging,
         title: "Log before returning Left from Match",
-        messageFormat: "Left branch must log before returning",
+        messageFormat: "Log before returning Left from Match",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,

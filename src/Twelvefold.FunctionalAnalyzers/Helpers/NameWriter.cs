@@ -1,17 +1,7 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Formatting;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
-
-internal static class CodeFixCleanup
-{
-    /// <summary>
-    /// Formats the nodes a fix annotated. Done explicitly rather than relying on the host's
-    /// post-processing, so the fix produces the same text in every host and in tests.
-    /// </summary>
-    public static Task<Document> FormatAsync(Document document, CancellationToken cancellationToken) =>
-        Formatter.FormatAsync(document, Formatter.Annotation, options: null, cancellationToken);
-}
 
 /// <summary>
 /// Writes type and member names in the shortest form that binds at a position, so generated code reads
@@ -38,12 +28,35 @@ internal sealed class NameWriter
             ? Type(type)
             : "global::" + metadataName;
 
+    /// <summary>
+    /// A type written where it is the receiver of a member access, as in <c>Error.New(…)</c>. There a member with
+    /// the same name (a property called Error) wins over the type, so the short form is used only when it binds to
+    /// the type; otherwise the name is fully qualified.
+    /// </summary>
+    public string Receiver(ITypeSymbol type)
+    {
+        var name = Type(type);
+        var bound = _semanticModel.GetSpeculativeSymbolInfo(
+            _position,
+            SyntaxFactory.ParseExpression(name),
+            SpeculativeBindingOption.BindAsExpression).Symbol;
+
+        return SymbolEqualityComparer.Default.Equals(bound, type)
+            ? name
+            : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    }
+
+    public string Receiver(string metadataName) =>
+        Compilation.GetTypeByMetadataName(metadataName) is { } type
+            ? Receiver(type)
+            : "global::" + metadataName;
+
     /// <summary>A LanguageExt.Prelude member: bare when statically imported, otherwise qualified.</summary>
     public string PreludeMember(string name)
     {
         var staticallyImported = _semanticModel.LookupSymbols(_position, name: name)
             .Any(symbol => symbol.ContainingType?.ToDisplayString() == "LanguageExt.Prelude");
 
-        return staticallyImported ? name : $"{Type("LanguageExt.Prelude")}.{name}";
+        return staticallyImported ? name : $"{Receiver("LanguageExt.Prelude")}.{name}";
     }
 }

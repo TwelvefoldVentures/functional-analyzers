@@ -14,6 +14,10 @@ First public release.
 - **TFP003**: avoid `.Result`, `.Wait()` and `.GetAwaiter().GetResult()` (including after `ConfigureAwait(…)`) on tasks of LanguageExt types, with an `await` code fix inside `async` members.
 - The code fixes check their result with the compiler and aren't offered when the edit would add a compile error.
 - **TFP003** fix: not offered in a function that uses a ref struct (such as `Span<T>` or `.AsSpan()`), a `ref` local or a member that returns by `ref`, since the compiler only reports those across an `await` when it builds.
+- The code fixes don't change what your code does. **TFP001**: no fix for a `throw` inside a `try` block with `catch` clauses (a `return` would skip the catch). **TFP003**: no fix inside a `try` whose `catch` names a type other than `Exception`, has a filter, or uses the caught exception (`await` throws the inner exception, so the catch would match differently), or in a function that takes a thread-bound lock such as `Monitor.Enter`. **TFP002**: the fix adds only the log line and copies no comments or `#if` blocks. It logs the lambda's parameter only in the `Left:`/`Fail:` handler, and doesn't use a logger declared nullable.
+- Fix All applies only the kind of fix it was started from. For **TFP001**, "Return Left" no longer also turns `Option` throws into `None`.
+- **TFP003** fix: not offered beside a ref conditional (`c ? ref a : ref b`), which the compiler only rejects when it builds.
+- **TFT001** fix: not offered when the new name isn't a valid identifier (`_404_X`, `_`). A verbatim `@` is dropped before converting.
 - **TFT001** fix: not offered when the new name is already taken in the type. Fix All can still give two methods the same name (`Adds_item` and `Adds_Item` both become `AddsItem`); the build then reports CS0111 and one of them needs renaming by hand.
 - **TFT001**: PascalCase test method names without underscores, for xUnit, NUnit and MSTest. Off by default.
 - Support for LanguageExt v4 (4.4.x) and v5 (5.0 beta) from one package.

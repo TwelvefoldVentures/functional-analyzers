@@ -381,4 +381,295 @@ public class Sample
 {
     public Func<Either<Error, int>> Make() => () => Left<Error, int>(Error.New(new InvalidOperationException()));
 }");
+
+    // BS-FX-016: a return skips the member's own catch, which the throw would have run.
+    [Fact]
+    public Task NoFixForThrowInsideTryWithCatch() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            if (s.Length == 0)
+            {
+                [|throw new FormatException(""empty"");|]
+            }
+
+            return int.Parse(s);
+        }
+        catch (FormatException)
+        {
+            return 0;
+        }
+    }
+}");
+
+    [Fact]
+    public Task NoFixForThrowInsideTryWithCatchInOuterBlock() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            try
+            {
+                [|throw new FormatException(""empty"");|]
+            }
+            finally
+            {
+                System.Console.WriteLine();
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+}");
+
+    [Fact]
+    public Task CodeFixForThrowInsideTryWithOnlyFinally() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            [|throw new FormatException(""empty"");|]
+        }
+        finally
+        {
+            System.Console.WriteLine();
+        }
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            return Left<Error, int>(Error.New(new FormatException(""empty"")));
+        }
+        finally
+        {
+            System.Console.WriteLine();
+        }
+    }
+}");
+
+    [Fact]
+    public Task CodeFixForThrowInsideCatchClause() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            return int.Parse(s);
+        }
+        catch (FormatException ex)
+        {
+            [|throw new InvalidOperationException(""bad"", ex);|]
+        }
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            return int.Parse(s);
+        }
+        catch (FormatException ex)
+        {
+            return Left<Error, int>(Error.New(new InvalidOperationException(""bad"", ex)));
+        }
+    }
+}");
+
+    [Fact]
+    public Task CodeFixForThrowInLambdaInsideTryWithCatch() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Func<Either<Error, int>> Make()
+    {
+        try
+        {
+            return () => [|throw new InvalidOperationException()|];
+        }
+        catch (InvalidOperationException)
+        {
+            return () => 0;
+        }
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Func<Either<Error, int>> Make()
+    {
+        try
+        {
+            return () => Left<Error, int>(Error.New(new InvalidOperationException()));
+        }
+        catch (InvalidOperationException)
+        {
+            return () => 0;
+        }
+    }
+}");
+
+    // BS-UX-001: Fix All started from "Return Left" must not also drop an Option throw's exception.
+    [Fact]
+    public Task FixAllReturnLeftLeavesOptionThrowAlone() =>
+        FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyFixAllAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+    public Either<Error, int> Parse2(string s) => s.Length > 1 ? s.Length : throw new FormatException(s);
+    public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
+}",
+            "Return Left instead of throwing",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : Left<Error, int>(Error.New(new FormatException(s)));
+    public Either<Error, int> Parse2(string s) => s.Length > 1 ? s.Length : Left<Error, int>(Error.New(new FormatException(s)));
+    public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
+}");
+
+    // BS-FX-009: a member named Error (or Prelude) hides the type in Error.New(…).
+    [Fact]
+    public Task CodeFixQualifiesErrorWhenMemberIsNamedError() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Result
+{
+    public string Error { get; set; } = """";
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            [|throw new ArgumentOutOfRangeException(nameof(x));|]
+        }
+
+        return x;
+    }
+}",
+            Usings + @"
+public class Result
+{
+    public string Error { get; set; } = """";
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            return Left<Error, int>(global::LanguageExt.Common.Error.New(new ArgumentOutOfRangeException(nameof(x))));
+        }
+
+        return x;
+    }
+}");
+
+    [Fact]
+    public Task CodeFixQualifiesPreludeWhenMemberIsNamedPrelude() =>
+        VerifyCodeFixAsync(
+            @"using System;
+using LanguageExt;
+using LanguageExt.Common;
+
+public class Result
+{
+    public static int Prelude => 0;
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            [|throw new ArgumentOutOfRangeException(nameof(x));|]
+        }
+
+        return x;
+    }
+}",
+            @"using System;
+using LanguageExt;
+using LanguageExt.Common;
+
+public class Result
+{
+    public static int Prelude => 0;
+
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            return global::LanguageExt.Prelude.Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))));
+        }
+
+        return x;
+    }
+}");
+
+    // BS-FX-010: comments inside the throw survive.
+    [Fact]
+    public Task CodeFixKeepsCommentsInsideThrowStatement() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            [|throw /* rule 7 */ new ArgumentOutOfRangeException(nameof(x)) /* see spec */;|] // trailing
+        }
+
+        return x;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        if (x < 0)
+        {
+            return /* rule 7 */ Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x)))) /* see spec */; // trailing
+        }
+
+        return x;
+    }
+}");
+
+    [Fact]
+    public Task CodeFixKeepsCommentAfterThrowKeywordInExpression() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x) => x > 0 ? x : [|throw /* why */ new ArgumentException(""neg"")|];
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x) => x > 0 ? x : /* why */ Left<Error, int>(Error.New(new ArgumentException(""neg"")));
+}");
 }
