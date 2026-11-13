@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release before proposing it, so a compromised version has time to
+    # be caught and pulled. Security updates aren't delayed by this.
+    cooldown:
+      default-days: 7
     groups:
       roslyn:
         patterns: ["Microsoft.CodeAnalysis.Analyzers"]
@@ -27,3 +31,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
