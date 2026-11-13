@@ -752,6 +752,7 @@ public class Sample
     [InlineData("public Func<Either<Error, int>> Run() => () => throw new InvalidOperationException();", "lambda")]
     [InlineData("public int Run() { Either<Error, int> Local() => throw new InvalidOperationException(); return 0; }", "local function")]
     [InlineData("public Either<Error, int> Value => throw new InvalidOperationException();", "property")]
+    [InlineData("public static implicit operator Either<Error, int>(Sample s) => throw new InvalidOperationException();", "operator")]
     public async Task MessageNamesTheKindOfFunction(string member, string kind)
     {
         var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(
@@ -760,7 +761,30 @@ public class Sample
 
         var diagnostic = Assert.Single(diagnostics);
         Assert.Equal(
-            $"Do not throw inside a {kind} that returns a LanguageExt type; return a failure instead",
+            $"Do not throw inside {(kind == "operator" ? "an" : "a")} {kind} that returns a LanguageExt type; return a failure instead",
             diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
     }
+
+#if LANGUAGEEXT_V4
+    // PR #11 review: on v4 Either is a struct, so Task<Either<Error, int>?> takes the Nullable<T> path too.
+    [Fact]
+    public Task CodeFixWrapsLeftForTaskOfNullableEitherOnV4() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Task<Either<Error, int>?> Run()
+    {
+        [|throw new InvalidOperationException();|]
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Task<Either<Error, int>?> Run()
+    {
+        return Task.FromResult<Either<Error, int>?>(Left<Error, int>(Error.New(new InvalidOperationException())));
+    }
+}");
+#endif
 }

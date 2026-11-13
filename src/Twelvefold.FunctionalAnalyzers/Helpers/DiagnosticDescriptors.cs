@@ -10,7 +10,7 @@ internal static class DiagnosticDescriptors
     public static DiagnosticDescriptor ThrowInFunctionalReturn { get; } = new(
         id: RuleIdentifiers.ThrowInFunctionalReturn,
         title: "Avoid throwing inside functional return types",
-        messageFormat: "Do not throw inside a {0} that returns a LanguageExt type; return a failure instead",
+        messageFormat: "Do not throw inside {0} that returns a LanguageExt type; return a failure instead",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,

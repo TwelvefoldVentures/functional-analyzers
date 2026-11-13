@@ -43,15 +43,15 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
             FunctionKind(context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken))));
     }
 
-    /// <summary>What the message calls the function that decides: the nearest method, lambda, local function or property.</summary>
+    /// <summary>What the message calls the function that decides, with its article: "a method", "an operator".</summary>
     private static string FunctionKind(ISymbol? symbol) =>
         symbol switch
         {
-            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } => "lambda",
-            IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "local function",
-            IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "property",
-            IPropertySymbol => "property",
-            IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "operator",
-            _ => "method",
+            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } => "a lambda",
+            IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "a local function",
+            IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "a property",
+            IPropertySymbol => "a property",
+            IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "an operator",
+            _ => "a method",
         };
 }

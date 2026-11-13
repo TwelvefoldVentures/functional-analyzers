@@ -1134,4 +1134,32 @@ public readonly struct ForwardingAwaiter : INotifyCompletion
 
     public void OnCompleted(Action continuation) => _inner.OnCompleted(continuation);
 }");
+
+    // PR #11 review (P1): parentheses or ! around the GetAwaiter() call don't hide it.
+    [Fact]
+    public Task ReportsGetResultThroughParenthesesAndNullForgiving() =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Option<int> Parenthesized(Task<Option<int>> input) => (input.GetAwaiter())[|.GetResult()|];
+
+    public Option<int> NullForgiving(Task<Option<int>> input) => input.GetAwaiter()![|.GetResult()|];
+}");
+
+    // PR #11 review: an awaiter in a local or parameter blocks like the chained call. Only an awaiter kept in a field
+    // (a custom awaiter forwarding once the task is done) isn't reported.
+    [Fact]
+    public Task ReportsGetResultOnAwaiterInLocalOrParameter() =>
+        VerifyDiagnosticAsync("using System.Runtime.CompilerServices;\n" + Usings + @"
+public class Sample
+{
+    public Option<int> Local(Task<Option<int>> input)
+    {
+        var awaiter = input.GetAwaiter();
+        return awaiter[|.GetResult()|];
+    }
+
+    public Option<int> Parameter(TaskAwaiter<Option<int>> awaiter) => awaiter[|.GetResult()|];
+}");
 }
