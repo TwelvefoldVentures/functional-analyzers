@@ -465,6 +465,28 @@ public class Sample
     }
 }");
 
+    // BS2-FX-009: a return can't leave a finally block (CS0157), so the fix isn't offered there.
+    [Fact]
+    public Task NoFixForThrowInsideFinallyBlock() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s)
+    {
+        try
+        {
+            return s.Length;
+        }
+        finally
+        {
+            if (s.Length == 0)
+            {
+                [|throw new FormatException(""empty"");|]
+            }
+        }
+    }
+}");
+
     [Fact]
     public Task CodeFixForThrowInsideCatchClause() =>
         VerifyCodeFixAsync(
@@ -879,6 +901,10 @@ public class Sample
     [InlineData("Option<int>?")]
     [InlineData("Either<Error, int>?")]
     [InlineData("Task<Option<int>?>")]
+    // BS2-FN-006: the task itself can be nullable too, whether it is a class (Task) or a struct (ValueTask).
+    [InlineData("Task<Option<int>>?")]
+    [InlineData("ValueTask<Option<int>>?")]
+    [InlineData("ValueTask<Option<int>?>?")]
     public Task ReportsThrowInMemberReturningNullableFunctionalType(string returnType) =>
         VerifyDiagnosticAsync(Usings + @"
 #nullable enable
@@ -949,11 +975,16 @@ public class Sample
 
     // BS-UX-006: the message names the kind of function that decides, not always "member".
     [Theory]
-    [InlineData("public Either<Error, int> Run() => throw new InvalidOperationException();", "method")]
-    [InlineData("public Func<Either<Error, int>> Run() => () => throw new InvalidOperationException();", "lambda")]
-    [InlineData("public int Run() { Either<Error, int> Local() => throw new InvalidOperationException(); return 0; }", "local function")]
-    [InlineData("public Either<Error, int> Value => throw new InvalidOperationException();", "property")]
-    [InlineData("public static implicit operator Either<Error, int>(Sample s) => throw new InvalidOperationException();", "operator")]
+    [InlineData("public Either<Error, int> Run() => throw new InvalidOperationException();", "a method")]
+    [InlineData("public Func<Either<Error, int>> Run() => () => throw new InvalidOperationException();", "a lambda")]
+    [InlineData("public int Run() { Either<Error, int> Local() => throw new InvalidOperationException(); return 0; }", "a local function")]
+    [InlineData("public Either<Error, int> Value => throw new InvalidOperationException();", "a property")]
+    [InlineData("public Either<Error, int> Value { get { throw new InvalidOperationException(); } }", "a property")]
+    [InlineData("public static implicit operator Either<Error, int>(Sample s) => throw new InvalidOperationException();", "an operator")]
+    // BS2-UX-005: an indexer isn't a property to its reader, and "delegate { }" isn't a lambda.
+    [InlineData("public Either<Error, int> this[int index] => throw new InvalidOperationException();", "an indexer")]
+    [InlineData("public Either<Error, int> this[int index] { get { throw new InvalidOperationException(); } }", "an indexer")]
+    [InlineData("public Func<Either<Error, int>> Run() => delegate { throw new InvalidOperationException(); };", "an anonymous method")]
     public async Task MessageNamesTheKindOfFunction(string member, string kind)
     {
         var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(
@@ -962,9 +993,30 @@ public class Sample
 
         var diagnostic = Assert.Single(diagnostics);
         Assert.Equal(
-            $"Do not throw inside {(kind == "operator" ? "an" : "a")} {kind} that returns a LanguageExt type; return a failure instead",
+            $"Do not throw inside {kind} that returns a LanguageExt type; return a failure instead",
             diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    // BS2-FN-006: the fix builds the ValueTask, which converts to the nullable one.
+    [Fact]
+    public Task CodeFixWrapsFailureForNullableValueTask() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public ValueTask<Option<int>>? Run()
+    {
+        [|throw new InvalidOperationException();|]
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public ValueTask<Option<int>>? Run()
+    {
+        return new ValueTask<Option<int>>(Option<int>.None);
+    }
+}");
 
 #if LANGUAGEEXT_V4
     // PR #11 review: on v4 Either is a struct, so Task<Either<Error, int>?> takes the Nullable<T> path too.

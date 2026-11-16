@@ -10,6 +10,8 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 {
+    private const string LoggingNamespace = "Microsoft.Extensions.Logging";
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
         ImmutableArray.Create(DiagnosticDescriptors.MatchWithoutLogging);
 
@@ -51,28 +53,30 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
                     : ((CastExpressionSyntax)expression).Expression;
             }
 
-            if (expression is not LambdaExpressionSyntax lambda)
+            // A lambda, or an anonymous method: "delegate (Error e) { return Left(e); }".
+            if (expression is not AnonymousFunctionExpressionSyntax function)
             {
                 continue;
             }
 
-            if (TryGetLeftWithoutLogging(lambda, context, out var offendingExpression))
+            if (TryGetLeftWithoutLogging(function, argument, context, out var offendingExpression))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     DiagnosticDescriptors.MatchWithoutLogging,
-                    offendingExpression?.GetLocation() ?? lambda.GetLocation()));
+                    offendingExpression?.GetLocation() ?? function.GetLocation()));
             }
         }
     }
 
     private static bool TryGetLeftWithoutLogging(
-        LambdaExpressionSyntax lambda,
+        AnonymousFunctionExpressionSyntax function,
+        ArgumentSyntax argument,
         SyntaxNodeAnalysisContext context,
         out ExpressionSyntax? offendingExpression)
     {
         offendingExpression = null;
 
-        var returnExpressions = GetReturnExpressions(lambda).SelectMany(ReturnedValues).ToList();
+        var returnExpressions = GetReturnExpressions(function).SelectMany(ReturnedValues).ToList();
         if (returnExpressions.Count == 0)
         {
             return false;
@@ -90,7 +94,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (HasLogging(lambda, semanticModel, cancellationToken))
+        if (HasLogging(function, semanticModel, cancellationToken) || IsAcknowledged(function, argument))
         {
             return false;
         }
@@ -99,9 +103,9 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    private static IEnumerable<ExpressionSyntax> GetReturnExpressions(LambdaExpressionSyntax lambda)
+    private static IEnumerable<ExpressionSyntax> GetReturnExpressions(AnonymousFunctionExpressionSyntax function)
     {
-        switch (lambda.Body)
+        switch (function.Body)
         {
             case ExpressionSyntax expression:
                 yield return expression;
@@ -149,26 +153,38 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             _ => false,
         };
 
-    private static bool HasLogging(LambdaExpressionSyntax lambda, SemanticModel semanticModel, CancellationToken cancellationToken)
-    {
-        var hasLoggingInvocation = lambda.Body
+    private static bool HasLogging(AnonymousFunctionExpressionSyntax function, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        function.Body
             .DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
             .Select(invocation => semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol)
             .Any(methodSymbol => methodSymbol is not null && IsLoggingMethod(methodSymbol));
 
-        if (hasLoggingInvocation)
+    /// <summary>
+    /// True when a <c>// TFP002</c> comment belongs to the argument: inside the function, in front of the argument
+    /// (the line above it, also above a <c>Left:</c> name), or behind the comma or parenthesis that ends what came
+    /// before it. A comment behind the argument's own comma belongs to the next argument.
+    /// </summary>
+    private static bool IsAcknowledged(AnonymousFunctionExpressionSyntax function, ArgumentSyntax argument) =>
+        argument.GetFirstToken().GetPreviousToken().TrailingTrivia
+            .Concat(argument.GetLeadingTrivia())
+            .Concat(function.DescendantTrivia())
+            .Any(trivia => trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+                && trivia.ToString().Contains("TFP002", StringComparison.Ordinal));
+
+    /// <summary>
+    /// A <c>Log…</c> method of Microsoft.Extensions.Logging, or a method the logging source generator implements:
+    /// one marked <c>[LoggerMessage]</c>, whatever it is called and wherever it is declared.
+    /// </summary>
+    private static bool IsLoggingMethod(IMethodSymbol methodSymbol)
+    {
+        // "logger.OrderFailed(e)" binds to the reduced form of an extension method; the attribute is on the declaration.
+        var declared = methodSymbol.ReducedFrom ?? methodSymbol;
+        if ((declared.PartialDefinitionPart ?? declared).GetAttributes().Any(IsLoggerMessageAttribute))
         {
             return true;
         }
 
-        return lambda.DescendantTrivia()
-            .Any(trivia => trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) &&
-                            trivia.ToString().Contains("TFP002", StringComparison.Ordinal));
-    }
-
-    private static bool IsLoggingMethod(IMethodSymbol methodSymbol)
-    {
         if (!methodSymbol.Name.StartsWith("Log", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -180,6 +196,10 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        return FunctionalTypeInspector.IsNamespaceOrBelow(containingType.ContainingNamespace?.ToDisplayString(), "Microsoft.Extensions.Logging");
+        return FunctionalTypeInspector.IsNamespaceOrBelow(containingType.ContainingNamespace?.ToDisplayString(), LoggingNamespace);
     }
+
+    private static bool IsLoggerMessageAttribute(AttributeData attribute) =>
+        attribute.AttributeClass is { Name: "LoggerMessageAttribute" } attributeClass
+        && attributeClass.ContainingNamespace?.ToDisplayString() == LoggingNamespace;
 }

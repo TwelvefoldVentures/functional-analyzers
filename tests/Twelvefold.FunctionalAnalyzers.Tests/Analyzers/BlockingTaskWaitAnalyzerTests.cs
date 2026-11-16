@@ -961,6 +961,11 @@ public class Sample
     [InlineData("Spin.Exit();")]
     [InlineData("Modern.Exit();")]
     [InlineData("Action exit = Slim.ExitWriteLock; exit();")]
+    // #14 review: Wait, Pulse and PulseAll throw SynchronizationLockException unless this thread owns the monitor.
+    [InlineData("Monitor.Pulse(Gate);")]
+    [InlineData("Monitor.PulseAll(Gate);")]
+    [InlineData("Monitor.Wait(Gate);")]
+    [InlineData("Monitor.Wait(Gate, 100);")]
     public Task NoCodeFixInMemberThatReleasesThreadAffineLock(string release) =>
         VerifyNoFixAsync(ThreadingUsings + @"
 public class Sample
@@ -1703,5 +1708,342 @@ public sealed class ResultAwaiter : INotifyCompletion
     }
 
     public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
+}");
+
+    // #14 review: asking whether the lock is held needs no owner, so it doesn't turn the fix off.
+    [Fact]
+    public Task CodeFixInMemberThatOnlyAsksAboutTheLock() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        var held = Monitor.IsEntered(Gate);
+        return input[|.Result|].IfNone(held ? 1 : 0);
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        var held = Monitor.IsEntered(Gate);
+        return (await input).IfNone(held ? 1 : 0);
+    }
+}");
+
+    // BS2-UX-002: ValueTask<T>.Result throws the task's own exception, as await does, so a typed catch sees the
+    // same exception before and after the fix. Only Task wraps it in AggregateException.
+    [Theory]
+    [InlineData("catch (TimeoutException) { return \"timeout\"; }")]
+    [InlineData("catch (Exception ex) { return ex.Message; }")]
+    [InlineData("catch (AggregateException) { return \"aggregate\"; }")]
+    public Task CodeFixForValueTaskResultInsideTryWithTypedCatch(string catchClause) =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(ValueTask<Option<int>> input)
+    {
+        try
+        {
+            var value = input[|.Result|];
+            return ""ok"";
+        }
+        " + catchClause + @"
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(ValueTask<Option<int>> input)
+    {
+        try
+        {
+            var value = await input;
+            return ""ok"";
+        }
+        " + catchClause + @"
+    }
+}");
+
+    // The fact the test above rests on, checked where it shows: at run time.
+    [Fact]
+    public void ValueTaskResultThrowsTheInnerExceptionAndTaskResultWrapsIt()
+    {
+        var task = Task.FromException<int>(new TimeoutException());
+        var valueTask = new ValueTask<int>(task);
+
+#pragma warning disable xUnit1031, CA2012, VSTHRD002, VSTHRD104 // blocking on purpose: this is what the rule's fix replaces
+        Assert.Throws<TimeoutException>(() => valueTask.Result);
+        Assert.Throws<AggregateException>(() => task.Result);
+#pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
+    }
+
+    // BS2-FN-001: every reported way of reading the callback's own task parameter is skipped, not only ".Result"
+    // written straight on it. The task has finished whichever way it is read.
+    [Theory]
+    [InlineData("done is { Result.IsSome: true }")]
+    [InlineData("done is { Result: { IsSome: true } }")]
+    [InlineData("done is not { Result.IsNone: true }")]
+    [InlineData("(done) is { Result.IsSome: true } or { Result.IsNone: true }")]
+    [InlineData("done switch { { Result.IsSome: true } => true, _ => false }")]
+    [InlineData("done.ConfigureAwait(false).GetAwaiter().GetResult().IsSome")]
+    [InlineData("done?.ConfigureAwait(false).GetAwaiter().GetResult().IsSome ?? false")]
+    [InlineData("done.GetAwaiter().GetResult().IsSome")]
+    [InlineData("(done).Result.IsSome")]
+    [InlineData("done!.Result.IsSome")]
+    [InlineData("done?.Result.IsSome ?? false")]
+    // BS2-FN-005: white space between "?" and "." doesn't hide the parameter.
+    [InlineData("done? .Result.IsSome ?? false")]
+    [InlineData("done.Wait(100)")]
+    public Task DoesNotReportAnyReadOfTheContinueWithAntecedent(string read) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Task<bool> Run(Task<Option<int>> input) =>
+        input.ContinueWith(done => " + read + @");
+}");
+
+    [Fact]
+    public Task DoesNotReportContinueWithAntecedentInSwitchStatementPattern() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Task<bool> Run(Task<Option<int>> input) =>
+        input.ContinueWith(done =>
+        {
+            switch (done)
+            {
+                case { Result.IsSome: true }:
+                    return true;
+                default:
+                    return false;
+            }
+        });
+}");
+
+    // Only the callback's own parameter has finished. Another task matched by a pattern in the callback hasn't,
+    // and neither has a task one level down in a pattern on the parameter.
+    [Fact]
+    public Task ReportsPatternOnAnotherTaskInsideContinueWith() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Holder
+{
+    public Task<Option<int>> Inner { get; set; } = Task.FromResult(Option<int>.None);
+}
+
+public class Sample
+{
+    public Task<bool> Other(Task<Option<int>> input, Task<Option<int>> other) =>
+        input.ContinueWith(done => other is { [|Result|].IsSome: true });
+
+    public Task<bool> Nested(Task<Holder> input) =>
+        input.ContinueWith(done => done is { Result: { Inner: { [|Result|].IsSome: true } } });
+
+    public Task<bool> Configured(Task<Option<int>> input, Task<Option<int>> other) =>
+        input.ContinueWith(done => other.ConfigureAwait(false)[|.GetAwaiter().GetResult()|].IsSome);
+}");
+
+    // Owner call 2026-11-13 (BS2-FN-001): the same task read through the outer variable stays reported in 1.0.
+    [Fact]
+    public Task ReportsOuterTaskVariableInsideContinueWith() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Task<bool> Run(Task<Option<int>> input) =>
+        input.ContinueWith(_ => input[|.Result|].IsSome);
+}");
+
+    // BS2-FN-002: a query over IQueryable is an expression tree too, though no lambda is written.
+    [Theory]
+    [InlineData("from task in query select task.Result")]
+    [InlineData("from task in query where task.Result.IsSome select task.Result")]
+    [InlineData("from task in query let value = task.Result select value")]
+    [InlineData("from task in query orderby task.Result.IsSome select task.Result")]
+    [InlineData("query.Select(task => task.Result)")]
+    [InlineData("query.Where(task => task.Result.IsSome).Select(task => task.GetAwaiter().GetResult())")]
+    public Task DoesNotReportInsideQueryOverQueryable(string query) =>
+        VerifyNoDiagnosticAsync("using System.Linq;\n" + Usings + @"
+public class Sample
+{
+    public IQueryable<Option<int>> Describe(IQueryable<Task<Option<int>>> query) => " + query + @";
+}");
+
+    // The same query over IEnumerable compiles to delegates, which run.
+    [Fact]
+    public Task ReportsInsideQueryOverEnumerable() =>
+        VerifyDiagnosticAsync("using System.Collections.Generic;\nusing System.Linq;\n" + Usings + @"
+public class Sample
+{
+    public IEnumerable<Option<int>> Select(IEnumerable<Task<Option<int>>> tasks) =>
+        from task in tasks select task[|.Result|];
+
+    public IEnumerable<Option<int>> Where(IEnumerable<Task<Option<int>>> tasks) =>
+        from task in tasks where task[|.Result|].IsSome select task[|.Result|];
+}");
+
+    // BS2-FN-003: Wait binds to Task.Wait through the constraint, as Result does.
+    [Fact]
+    public Task ReportsWaitOnTypeParameterConstrainedToLanguageExtTask() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public void Direct<T>(T input) where T : Task<Option<int>> => input[|.Wait()|];
+
+    public bool Timed<T>(T input) where T : Task<Option<int>> => input[|.Wait(100)|];
+
+    public void Indirect<T, U>(U input) where T : Task<Option<int>> where U : T => input[|.Wait()|];
+
+    public Option<int> Result<T>(T input) where T : Task<Option<int>> => input[|.Result|];
+
+    public Option<int> GetResult<T>(T input) where T : Task<Option<int>> => input[|.GetAwaiter().GetResult()|];
+}");
+
+    [Fact]
+    public Task DoesNotReportWaitOnTypeParameterConstrainedToPlainTask() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public void Plain<T>(T input) where T : Task => input.Wait();
+
+    public void OfInt<T>(T input) where T : Task<int> => input.Wait();
+}");
+
+    // A constraint circle doesn't compile (CS0454), but analyzers run on code as it is typed.
+    [Fact]
+    public async Task SurvivesACircularConstraint()
+    {
+        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(
+            new BlockingTaskWaitAnalyzer(),
+            Usings + @"
+public class Sample
+{
+    public void Run<T, U>(T input) where T : Task<int>, U where U : T => input.Wait();
+}");
+
+        Assert.Empty(diagnostics);
+    }
+
+    // The fix on a type parameter: await finds GetAwaiter through the same constraint.
+    [Fact]
+    public Task CodeFixAwaitsTypeParameterConstrainedToLanguageExtTask() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public async Task RunAsync<T>(T input) where T : Task<Option<int>>
+    {
+        input[|.Wait()|];
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public async Task RunAsync<T>(T input) where T : Task<Option<int>>
+    {
+        await input;
+    }
+}");
+
+    // BS2-FN-005: "?" and "." are two tokens; white space or a line break between them changes nothing.
+    [Fact]
+    public Task ReportsNullConditionalBlockingWithSpaceBeforeTheDot() =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public void Wait(Task<Option<int>>? input) => input? [|.Wait()|];
+
+    public void Split(Task<Option<int>>? input) => input?
+        [|.Wait()|];
+
+    public Option<int>? Result(Task<Option<int>>? input) => input? [|.Result|];
+
+    public Option<int>? GetResult(Task<Option<int>>? input) => input? [|.GetAwaiter().GetResult()|];
+}");
+
+    // BS2-FN-004: inside a Task subclass, Result and Wait() without "this." read the same task.
+    [Fact]
+    public Task ReportsImplicitThisInsideTaskSubclass() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class LoadTask : Task<Option<int>>
+{
+    public LoadTask() : base(() => Option<int>.None) { }
+
+    public Option<int> Read() => [|Result|];
+
+    public bool Check() => [|Result|].IsSome;
+
+    public void Block() => [|Wait()|];
+
+    public bool Timed() => [|Wait(100)|];
+
+    public Option<int> Explicit() => this[|.Result|];
+
+    public string Name() => nameof(Result);
+
+    public System.Action Group() => Wait;
+}");
+
+    [Fact]
+    public Task DoesNotReportOtherThingsNamedResultOrWait() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class PlainTask : Task<int>
+{
+    public PlainTask() : base(() => 0) { }
+
+    public int Read() => Result;
+
+    public void Block() => Wait();
+}
+
+public class Sample
+{
+    private Option<int> Result => Option<int>.None;
+
+    private void Wait() { }
+
+    public Option<int> Run()
+    {
+        Wait();
+        return Result;
+    }
+}");
+
+    // BS2-UX-003: forms the rule reports and the fix leaves to a rewrite by hand; the docs list them.
+    [Theory]
+    [InlineData("return input is { [|Result|].IsSome: true } ? 1 : 0;")]
+    [InlineData("var awaiter = input.GetAwaiter(); return awaiter[|.GetResult()|].IfNone(0);")]
+    [InlineData("return (input.GetAwaiter())[|.GetResult()|].IfNone(0);")]
+    public Task NoCodeFixForPatternsAndAwaitersHeldElsewhere(string body) =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        await Task.Yield();
+        " + body + @"
+    }
+}");
+
+    // No receiver is written, so there is nothing to put await in front of.
+    [Fact]
+    public Task NoCodeFixForImplicitThisInsideTaskSubclass() =>
+        VerifyNoFixAsync(Usings + @"
+public class LoadTask : Task<Option<int>>
+{
+    public LoadTask() : base(() => Option<int>.None) { }
+
+    public async Task<Option<int>> ReadAsync()
+    {
+        await Task.Yield();
+        return [|Result|];
+    }
 }");
 }

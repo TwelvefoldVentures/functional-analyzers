@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
@@ -13,20 +14,25 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 /// Reports blocking on a Task or ValueTask whose result is a LanguageExt type: reading <c>Result</c> (member access,
 /// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
 /// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
-/// reported and a Task subclass is. Wait and GetResult count only when called (a method group doesn't block).
+/// reported, and a Task subclass and a type parameter constrained to a task are. Inside a Task subclass,
+/// <c>Result</c> and <c>Wait()</c> without <c>this.</c> count too. Wait and GetResult count only when called (a
+/// method group doesn't block).
 /// GetResult on a task's awaiter counts wherever the awaiter comes from. Inside a custom awaiter, forwarding to a
 /// finished task is reported too: telling which of its tasks has finished needs flow analysis this rule doesn't do,
 /// and an exemption added later reports in fewer places, which isn't a breaking change. Plain tasks are left to
 /// general-purpose analyzers such as VSTHRD002.
 /// <para>
-/// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it), and on a
-/// <c>ContinueWith</c> callback's own task parameter, which has already finished. The squiggle covers only the
-/// blocking part (<c>.Result</c>, <c>.Wait()</c>, <c>.GetAwaiter().GetResult()</c>), not the receiver.
+/// Not reported: inside <c>nameof</c>, inside an expression tree (it describes the call and never runs it; a query
+/// over <c>IQueryable</c> is one too), and on a <c>ContinueWith</c> callback's own task parameter, which has already
+/// finished, however it is read. The squiggle covers only the blocking part (<c>.Result</c>, <c>.Wait()</c>,
+/// <c>.GetAwaiter().GetResult()</c>), not the receiver.
 /// </para>
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 {
+    private const int MaxConstraintDepth = 16;
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
         ImmutableArray.Create(DiagnosticDescriptors.BlockingTaskWait);
 
@@ -44,22 +50,25 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             AnalyzeName,
             SyntaxKind.SimpleMemberAccessExpression,
             SyntaxKind.MemberBindingExpression,
-            SyntaxKind.Subpattern);
+            SyntaxKind.Subpattern,
+            SyntaxKind.IdentifierName);
     }
 
     private static void AnalyzeName(SyntaxNodeAnalysisContext context)
     {
-        var (name, receiver) = context.Node switch
+        var name = context.Node switch
         {
-            MemberAccessExpressionSyntax memberAccess => (memberAccess.Name, (ExpressionSyntax?)memberAccess.Expression),
-            MemberBindingExpressionSyntax binding => (binding.Name, ConditionalReceiver(binding)),
-            SubpatternSyntax subpattern => (FirstPatternName(subpattern), null),
-            _ => (null, null),
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            SubpatternSyntax subpattern => FirstPatternName(subpattern),
+            // A name with nothing in front of it. The name after a dot belongs to the access around it.
+            IdentifierNameSyntax identifier when !FollowsDot(identifier) => identifier,
+            _ => null,
         };
 
         if (name is null || name.Identifier.ValueText is not ("Result" or "Wait" or "GetResult"))
         {
-            return; // most member accesses: skip before asking the semantic model
+            return; // most names: skip before asking the semantic model
         }
 
         var isCall = context.Node.Parent is InvocationExpressionSyntax call && call.Expression == context.Node;
@@ -71,16 +80,48 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
         var symbol = semanticModel.GetSymbolInfo(name, cancellationToken).Symbol;
-        var (blocks, taskReceiver) = symbol switch
+        var blocks = symbol switch
         {
-            IPropertySymbol property => (IsTaskResult(property), receiver),
-            IMethodSymbol { Name: "Wait" } wait => (IsTaskWait(wait) && IsLanguageExtTask(receiver, semanticModel, cancellationToken), receiver),
-            IMethodSymbol { Name: "GetResult" } getResult => (IsAwaiterGetResult(getResult), AwaiterReceiver(receiver)),
-            _ => (false, null),
+            IPropertySymbol property => IsTaskResult(property),
+            IMethodSymbol { Name: "Wait" } wait => IsTaskWait(wait),
+            IMethodSymbol { Name: "GetResult" } getResult => IsAwaiterGetResult(getResult),
+            _ => false,
         };
 
-        if (!blocks
-            || IsInsideNameof(context.Node, semanticModel, cancellationToken)
+        if (!blocks)
+        {
+            return;
+        }
+
+        var receiver = context.Node switch
+        {
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Expression,
+            MemberBindingExpressionSyntax binding => ConditionalReceiver(binding),
+            SubpatternSyntax subpattern => PatternInput(subpattern),
+            _ => null,
+        };
+
+        // "Result" or "Wait()" on its own counts when it reads this object, inside a Task subclass. Elsewhere a bare
+        // name is something else: the left end of "Result.IsSome" in a property pattern, for example.
+        var receiverType = context.Node is IdentifierNameSyntax
+            ? ImplicitThisType(isCall ? context.Node.Parent! : context.Node, semanticModel, cancellationToken)
+            : receiver is null ? null : semanticModel.GetTypeInfo(receiver, cancellationToken).Type;
+        if (context.Node is IdentifierNameSyntax && receiverType is null)
+        {
+            return;
+        }
+
+        // Task.Wait is declared on the non-generic Task, so the receiver says whether the task holds a LanguageExt type.
+        if (symbol is IMethodSymbol { Name: "Wait" } && !IsLanguageExtTask(receiverType))
+        {
+            return;
+        }
+
+        var taskReceiver = symbol is IMethodSymbol { Name: "GetResult" }
+            ? AwaiterReceiver(receiver, semanticModel, cancellationToken)
+            : receiver;
+
+        if (IsInsideNameof(context.Node, semanticModel, cancellationToken)
             || IsInsideExpressionTree(context.Node, semanticModel, cancellationToken)
             || IsContinueWithAntecedent(taskReceiver, semanticModel, cancellationToken))
         {
@@ -88,6 +129,33 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         }
 
         context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.BlockingTaskWait, Location(context.Node, name, receiver)));
+    }
+
+    private static bool FollowsDot(IdentifierNameSyntax identifier) =>
+        identifier.Parent switch
+        {
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Name == identifier,
+            MemberBindingExpressionSyntax => true,
+            _ => false,
+        };
+
+    /// <summary>
+    /// The type of <c>this</c> when a member is used without a receiver (<c>Result</c>, <c>Wait()</c>); otherwise
+    /// null. The compiler says which object a bare name reads: this one, a pattern's input, or an object
+    /// initializer's new object.
+    /// </summary>
+    private static ITypeSymbol? ImplicitThisType(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        var instance = semanticModel.GetOperation(node, cancellationToken) switch
+        {
+            IMemberReferenceOperation reference => reference.Instance,
+            IInvocationOperation invocation => invocation.Instance,
+            _ => null,
+        };
+
+        return instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } self
+            ? self.Type
+            : null;
     }
 
     /// <summary><c>Task&lt;T&gt;.Result</c> or <c>ValueTask&lt;T&gt;.Result</c> where T is a LanguageExt type.</summary>
@@ -101,9 +169,21 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         method.ContainingType is { Name: "Task", Arity: 0 } task
         && task.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
-    private static bool IsLanguageExtTask(ExpressionSyntax? receiver, SemanticModel semanticModel, CancellationToken cancellationToken)
+    /// <summary>
+    /// True when the receiver of <c>Wait</c> is a task of a LanguageExt type: the type itself, one of its base types
+    /// (a Task subclass), or for a type parameter one of its constraints (<c>T : Task&lt;Option&lt;int&gt;&gt;</c>,
+    /// also through <c>U : T</c>).
+    /// </summary>
+    private static bool IsLanguageExtTask(ITypeSymbol? type, int depth = 0)
     {
-        for (var type = receiver is null ? null : semanticModel.GetTypeInfo(receiver, cancellationToken).Type; type is not null; type = type.BaseType)
+        if (type is ITypeParameterSymbol typeParameter)
+        {
+            // The limit only matters in code that doesn't compile, where constraints can form a circle.
+            return depth < MaxConstraintDepth
+                && typeParameter.ConstraintTypes.Any(constraint => IsLanguageExtTask(constraint, depth + 1));
+        }
+
+        for (; type is not null; type = type.BaseType)
         {
             if (FunctionalTypeInspector.TryUnwrapTaskLike(type, out _, out var result))
             {
@@ -136,16 +216,29 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// For <c>x.GetAwaiter().GetResult()</c> the <c>x</c>, and for <c>x?.GetAwaiter().GetResult()</c> the <c>x</c> of the
-    /// <c>?.</c>; for an awaiter that comes from anywhere else, nothing.
+    /// The task behind an awaiter: for <c>x.GetAwaiter().GetResult()</c> and
+    /// <c>x.ConfigureAwait(false).GetAwaiter().GetResult()</c> the <c>x</c> (with <c>?.</c>, the <c>x</c> in front of
+    /// it); for an awaiter that comes from anywhere else, nothing.
     /// </summary>
-    private static ExpressionSyntax? AwaiterReceiver(ExpressionSyntax? receiver) =>
-        Unwrap(receiver) switch
+    private static ExpressionSyntax? AwaiterReceiver(ExpressionSyntax? receiver, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        var task = CallReceiver(receiver, "GetAwaiter");
+        var configured = Unwrap(task);
+        return CallReceiver(configured, "ConfigureAwait") is { } inner
+            && semanticModel.GetSymbolInfo(configured!, cancellationToken).Symbol is IMethodSymbol { ContainingType: { } declaring }
+            && FunctionalTypeInspector.IsTaskWrapper(declaring)
+                ? inner
+                : task;
+    }
+
+    /// <summary>For <c>x.Name(…)</c> the <c>x</c>, and for <c>x?.Name(…)</c> the <c>x</c> of the <c>?.</c>.</summary>
+    private static ExpressionSyntax? CallReceiver(ExpressionSyntax? call, string name) =>
+        Unwrap(call) switch
         {
-            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } getAwaiter } =>
-                getAwaiter.Expression,
-            InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "GetAwaiter" } binding } =>
-                ConditionalReceiver(binding),
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax memberAccess }
+                when memberAccess.Name.Identifier.ValueText == name => memberAccess.Expression,
+            InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax binding }
+                when binding.Name.Identifier.ValueText == name => ConditionalReceiver(binding),
             _ => null,
         };
 
@@ -182,18 +275,49 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    /// <summary>For the binding <c>.Result</c> in <c>t?.Result</c>, the <c>t</c>.</summary>
+    /// <summary>
+    /// For the binding <c>.Result</c> in <c>t?.Result</c>, the <c>t</c>: the left side of the <c>?.</c> whose right
+    /// side starts with this binding's dot. <c>?</c> and <c>.</c> are two tokens, so white space or a line break
+    /// between them makes no difference.
+    /// </summary>
     private static ExpressionSyntax? ConditionalReceiver(MemberBindingExpressionSyntax binding)
     {
         foreach (var conditional in binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>())
         {
-            if (conditional.OperatorToken.Span.End == binding.SpanStart)
+            if (conditional.WhenNotNull.GetFirstToken() == binding.OperatorToken)
             {
                 return conditional.Expression;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The expression a property pattern is matched against: the <c>d</c> in <c>d is { Result: … }</c>,
+    /// <c>d is not { … }</c>, <c>d switch { { Result: … } => … }</c> and <c>switch (d) { case { Result: … }: }</c>.
+    /// Null for a pattern nested in another one, whose input is a member of the outer value and has no expression.
+    /// </summary>
+    private static ExpressionSyntax? PatternInput(SubpatternSyntax subpattern)
+    {
+        if (subpattern.Parent is not PropertyPatternClauseSyntax { Parent: RecursivePatternSyntax recursive })
+        {
+            return null;
+        }
+
+        PatternSyntax pattern = recursive;
+        while (pattern.Parent is UnaryPatternSyntax or BinaryPatternSyntax or ParenthesizedPatternSyntax)
+        {
+            pattern = (PatternSyntax)pattern.Parent;
+        }
+
+        return pattern.Parent switch
+        {
+            IsPatternExpressionSyntax isPattern => isPattern.Expression,
+            SwitchExpressionArmSyntax { Parent: SwitchExpressionSyntax switchExpression } => switchExpression.GoverningExpression,
+            CasePatternSwitchLabelSyntax { Parent: SwitchSectionSyntax { Parent: SwitchStatementSyntax switchStatement } } => switchStatement.Expression,
+            _ => null,
+        };
     }
 
     /// <summary><c>Result</c> in <c>{ Result: … }</c> or <c>{ Result.IsSome: … }</c>.</summary>
@@ -234,10 +358,31 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             invocation.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" }
             && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is null);
 
-    private static bool IsInsideExpressionTree(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken) =>
-        node.Ancestors().OfType<AnonymousFunctionExpressionSyntax>().Any(lambda =>
-            semanticModel.GetTypeInfo(lambda, cancellationToken).ConvertedType is INamedTypeSymbol converted
-            && IsExpressionType(converted));
+    /// <summary>
+    /// True inside a function the compiler turns into an expression tree. The operation tree is asked, not the
+    /// syntax: a query clause over <c>IQueryable</c> (<c>from t in q select t.Result</c>) becomes such a function
+    /// with no lambda written anywhere.
+    /// </summary>
+    private static bool IsInsideExpressionTree(SyntaxNode node, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        IOperation? operation = null;
+        for (var current = node; current is not null && operation is null; current = current.Parent)
+        {
+            operation = semanticModel.GetOperation(current, cancellationToken);
+        }
+
+        for (; operation is not null; operation = operation.Parent)
+        {
+            if (operation is IAnonymousFunctionOperation
+                && operation.Parent?.Type is INamedTypeSymbol converted
+                && IsExpressionType(converted))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsExpressionType(INamedTypeSymbol type)
     {

@@ -93,7 +93,10 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // "_depth++; … await …; _depth--;" would count on two threads, each with its own copy
         }
 
-        if (throwsAggregate && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))
+        // Only Task wraps: ValueTask<T>.Result throws the task's own exception, the same one await throws.
+        if (throwsAggregate
+            && !IsValueTask(semanticModel.GetTypeInfo(taskExpression, context.CancellationToken).Type)
+            && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))
         {
             return; // .Result throws AggregateException, await throws the inner exception: a catch can match differently
         }
@@ -299,6 +302,10 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         switch (method.ContainingType?.ToDisplayString())
         {
             case "System.Threading.Monitor":
+                // Wait, Pulse and PulseAll don't take the lock, but they throw SynchronizationLockException
+                // unless this thread holds it, so a member that calls one holds the lock as surely as one that
+                // calls Exit.
+                return name is "Enter" or "TryEnter" or "Exit" or "Wait" or "Pulse" or "PulseAll";
             case "System.Threading.SpinLock":
                 return name is "Enter" or "TryEnter" or "Exit";
             case "System.Threading.Lock":
@@ -435,6 +442,10 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
     private static bool IsAggregateException(ITypeSymbol type) => type.ToDisplayString() == "System.AggregateException";
 
+    private static bool IsValueTask(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { ConstructedFrom.MetadataName: "ValueTask`1" } named
+        && named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)
     {
@@ -466,7 +477,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         }
     }
 
-    /// <param name="throwsAggregate">True for <c>.Result</c> and <c>.Wait()</c>, which wrap a failure in
+    /// <param name="throwsAggregate">True for <c>.Result</c> and <c>.Wait()</c>, which on a Task wrap a failure in
     /// <c>AggregateException</c>; <c>GetAwaiter().GetResult()</c> throws the inner exception, as await does.</param>
     private static bool TryGetBlockingCall(
         SyntaxNode node,
