@@ -58,9 +58,14 @@ internal static class FunctionalTypeInspector
         IsFunctionalType(type)
         || (TryUnwrapTaskLike(type, out _, out var inner) && IsFunctionalType(inner));
 
+    /// <summary>
+    /// <c>Task&lt;T&gt;</c> or <c>ValueTask&lt;T&gt;</c>, and its T. A nullable ValueTask
+    /// (<c>ValueTask&lt;Option&lt;int&gt;&gt;?</c>, a <c>Nullable&lt;T&gt;</c> around the struct) counts like a
+    /// nullable Task, which is the same type as the Task.
+    /// </summary>
     public static bool TryUnwrapTaskLike(ITypeSymbol? type, out INamedTypeSymbol? wrapper, out ITypeSymbol? innerType)
     {
-        if (type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named && IsTaskWrapper(named))
+        if (UnwrapNullable(type) is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named && IsTaskWrapper(named))
         {
             wrapper = named;
             innerType = named.TypeArguments[0];

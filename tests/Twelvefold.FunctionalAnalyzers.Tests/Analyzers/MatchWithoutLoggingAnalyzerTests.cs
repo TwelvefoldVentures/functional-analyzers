@@ -1638,4 +1638,323 @@ public class Sample
             Right: value => Prelude.Right<Error, int>(value));
 }");
 #endif
+
+    // BS2-UX-001: a comment on the line above the argument belongs to it, wherever the argument sits in the call
+    // and whether or not it starts with a "Left:" name.
+    [Theory]
+    [InlineData(@"
+            Right: value => Prelude.Right<Error, int>(value),
+            // TFP002: the caller logs this failure.
+            Left: left => Prelude.Left<Error, int>(left)")]
+    [InlineData(@"
+            // TFP002: the caller logs this failure.
+            Left: left => Prelude.Left<Error, int>(left),
+            Right: value => Prelude.Right<Error, int>(value)")]
+    [InlineData(@"
+            Right: value => Prelude.Right<Error, int>(value),
+            // TFP002: the caller logs this failure.
+            Left: (left => Prelude.Left<Error, int>(left))")]
+#if LANGUAGEEXT_V4
+    // v4's Match takes Right first, so a lambda passed by position for Left is the second argument.
+    [InlineData(@"
+            value => Prelude.Right<Error, int>(value),
+            // TFP002: the caller logs this failure.
+            left => Prelude.Left<Error, int>(left)")]
+#else
+    [InlineData(@"
+            // TFP002: the caller logs this failure.
+            left => Prelude.Left<Error, int>(left),
+            value => Prelude.Right<Error, int>(value)")]
+#endif
+    public Task DoesNotReportWhenAcknowledgedOnTheLineAboveTheArgument(string arguments) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(" + arguments + @");
+}");
+
+    // A comment above another argument is about that argument. A comment at the end of a line, after a comma or
+    // the opening parenthesis, is in front of nothing: read as "about the next argument" it would silence a
+    // handler the author never looked at (PR #15 review, owner call).
+    [Theory]
+    [InlineData(@"
+            // TFP002: about the Right handler.
+            Right: value => Prelude.Right<Error, int>(value),
+            Left: left => [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData(@"
+            Left: left => [|Prelude.Left<Error, int>(left)|], // TFP002: logged upstream.
+            Right: value => Prelude.Right<Error, int>(value)")]
+    [InlineData(@"
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            // TFP002: about the Right handler.
+            Right: value => Prelude.Right<Error, int>(value)")]
+    [InlineData(@"
+            Right: value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
+            Left: left => [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData(@" // TFP002: the caller logs this failure.
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value)")]
+    [InlineData(@"
+            Left: left => Prelude.Right<Error, int>(0), // TFP002: logged upstream.
+            Right: value => [|Prelude.Left<Error, int>(Error.New(""stale""))|]")]
+#if LANGUAGEEXT_V4
+    [InlineData(@"
+            value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
+            left => [|Prelude.Left<Error, int>(left)|]")]
+#else
+    [InlineData(@" // TFP002: the caller logs this failure.
+            left => [|Prelude.Left<Error, int>(left)|],
+            value => Prelude.Right<Error, int>(value)")]
+#endif
+    public Task ReportsWhenTheCommentIsNotOnTheLineAboveTheArgument(string arguments) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(" + arguments + @");
+}");
+
+    // BS2-FN-007: "delegate (Error e) { … }" is a function passed to Match like any lambda.
+    [Theory]
+    [InlineData("delegate (Error error) { return [|Prelude.Left<Error, int>(error)|]; }")]
+    [InlineData("delegate { return [|Prelude.Left<Error, int>(Error.New(\"failed\"))|]; }")]
+    [InlineData("(delegate (Error error) { return [|Prelude.Left<Error, int>(error)|]; })")]
+    public Task ReportsAnonymousMethodReturningLeft(string handler) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Theory]
+    [InlineData("delegate (Error error) { logger.LogWarning(\"Failed: {Error}\", error); return Prelude.Left<Error, int>(error); }")]
+    [InlineData("delegate (Error error) { /* no log */ return Prelude.Left<Error, int>(error); // TFP002: the caller logs this failure.\n }")]
+    [InlineData("delegate (Error error) { return Prelude.Right<Error, int>(0); }")]
+    public Task DoesNotReportAnonymousMethodThatLogsOrReturnsRight(string handler) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixLogsInsideAnonymousMethod() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: delegate (Error error)
+            {
+                return [|Prelude.Left<Error, int>(error)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: delegate (Error error)
+            {
+                logger.LogWarning(""Returning Left: {Left}"", error);
+                return Prelude.Left<Error, int>(error);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // "delegate { … }" has no parameter to log.
+    [Fact]
+    public Task CodeFixLogsInsideAnonymousMethodWithoutParameters() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: delegate
+            {
+                return [|Prelude.Left<Error, int>(Error.New(""failed""))|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: delegate
+            {
+                logger.LogWarning(""Returning Left"");
+                return Prelude.Left<Error, int>(Error.New(""failed""));
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // An anonymous method inside a lambda: the fix edits the function the Left is returned from, not the lambda
+    // around it.
+    [Fact]
+    public Task CodeFixLogsInsideAnonymousMethodNestedInLambda() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public System.Func<Either<Error, int>> Handle(Either<Error, int> result, ILogger logger)
+        => () => result.Match(
+            Left: delegate (Error error)
+            {
+                return [|Prelude.Left<Error, int>(error)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    public System.Func<Either<Error, int>> Handle(Either<Error, int> result, ILogger logger)
+        => () => result.Match(
+            Left: delegate (Error error)
+            {
+                logger.LogWarning(""Returning Left: {Left}"", error);
+                return Prelude.Left<Error, int>(error);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS2-CF-005: a method the logging source generator implements is a log call, whatever it is named. The second
+    // half of each partial method is what the generator writes.
+    [Theory]
+    [InlineData("ILogger logger, Error error", "Log.OrderFailed(logger, left);")]
+    [InlineData("this ILogger logger, Error error", "logger.OrderFailed(left);")]
+    public Task DoesNotReportWhenALoggerMessageMethodIsCalled(string parameters, string call) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public static partial class Log
+{
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = ""Order failed: {Error}"")]
+    public static partial void OrderFailed(" + parameters + @");
+
+    public static partial void OrderFailed(" + parameters + @") { }
+}
+
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                " + call + @"
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task DoesNotReportWhenAnInstanceLoggerMessageMethodIsCalled() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public partial class Sample
+{
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = ""Order failed: {Error}"")]
+    private partial void OrderFailed(Error error);
+
+    private partial void OrderFailed(Error error) => _logger.Log(LogLevel.Warning, ""Order failed: {Error}"", error);
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                OrderFailed(left);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // The attribute decides, not the method's shape: the same helper without it is any other call.
+    [Fact]
+    public Task ReportsWhenTheHelperHasNoLoggerMessageAttribute() =>
+        VerifyDiagnosticAsync(Usings + @"
+public static class Log
+{
+    public static void OrderFailed(ILogger logger, Error error) { }
+}
+
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                Log.OrderFailed(logger, left);
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // Run-2 functional report (under BS2-FN-007): a Left behind "!" or on either side of "??" is a value the
+    // lambda can return, like a branch of ?: or switch.
+    [Theory]
+    [InlineData("left => [|Prelude.Left<Error, int>(left)|]!")]
+    [InlineData("left => fallback ?? [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData("left => (fallback ?? ([|Prelude.Left<Error, int>(left)|]))!")]
+    [InlineData("left => { return fallback ?? [|Prelude.Left<Error, int>(left)|]; }")]
+    public Task ReportsLeftBehindNullForgivingOrCoalesce(string handler) =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int>? fallback)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // With "!" the Left is still everything the lambda returns, so the fix applies.
+    [Fact]
+    public Task CodeFixLogsBeforeLeftBehindNullForgiving() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|]!,
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left)!;
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // On the right of "??" the Left is returned only when the left side is null: one branch, so no fix.
+    [Fact]
+    public Task NoCodeFixWhenLeftIsOneSideOfCoalesce() =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int>? fallback, ILogger logger)
+        => result.Match(
+            Left: left => fallback ?? [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }

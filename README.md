@@ -69,7 +69,7 @@ cart.Match(
     Right: c => Right<Error, Order>(_orders.Create(c)));
 ```
 
-If the failure is logged somewhere else, say so with a `// TFP002: …` comment in the lambda.
+If the failure is logged somewhere else, say so with a `// TFP002: …` comment in the lambda or on the line above its argument.
 
 ### TFP003: await, don't block
 

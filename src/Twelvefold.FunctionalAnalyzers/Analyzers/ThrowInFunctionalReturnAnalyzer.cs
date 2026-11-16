@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
@@ -47,11 +48,17 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
     private static string FunctionKind(ISymbol? symbol) =>
         symbol switch
         {
-            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } => "a lambda",
+            IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } function => IsAnonymousMethod(function) ? "an anonymous method" : "a lambda",
             IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "a local function",
+            IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet, AssociatedSymbol: IPropertySymbol { IsIndexer: true } } => "an indexer",
             IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "a property",
+            IPropertySymbol { IsIndexer: true } => "an indexer",
             IPropertySymbol => "a property",
             IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "an operator",
             _ => "a method",
         };
+
+    /// <summary><c>delegate (int x) { … }</c> rather than <c>x => …</c>.</summary>
+    private static bool IsAnonymousMethod(IMethodSymbol function) =>
+        function.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is AnonymousMethodExpressionSyntax);
 }

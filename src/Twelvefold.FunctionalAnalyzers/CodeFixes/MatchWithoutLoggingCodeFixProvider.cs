@@ -53,18 +53,19 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
 
         var leftExpression = root.FindNode(context.Span, getInnermostNodeForTie: true) as ExpressionSyntax;
-        var lambda = leftExpression?.FirstAncestorOrSelf<LambdaExpressionSyntax>();
-        if (leftExpression is null || lambda is null)
+        // The function the Left is returned from: a lambda, or an anonymous method ("delegate (Error e) { … }").
+        var function = leftExpression?.FirstAncestorOrSelf<AnonymousFunctionExpressionSyntax>();
+        if (leftExpression is null || function is null)
         {
             return;
         }
 
-        if (!IsWholeReturnedValue(leftExpression, lambda))
+        if (!IsWholeReturnedValue(leftExpression, function))
         {
             return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
         }
 
-        if (lambda.Body is ExpressionSyntax && Directives.Inside(lambda))
+        if (function.Body is ExpressionSyntax && Directives.Inside(function))
         {
             return; // the lambda is rebuilt as a block, and an #if, #pragma, #nullable or #line in it can't be moved safely
         }
@@ -72,10 +73,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
-        var layout = Layout.Read(context.Document, root, lambda.SpanStart);
-        foreach (var logger in FindLoggers(semanticModel, lambda, leftExpression.SpanStart))
+        var layout = Layout.Read(context.Document, root, function.SpanStart);
+        foreach (var logger in FindLoggers(semanticModel, function, leftExpression.SpanStart))
         {
-            var changed = AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger, layout);
+            var changed = AddLogging(context.Document, root, semanticModel, function, leftExpression, logger, layout);
             if (changed is null
                 || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
             {
@@ -97,18 +98,20 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         Document document,
         SyntaxNode root,
         SemanticModel semanticModel,
-        LambdaExpressionSyntax lambda,
+        AnonymousFunctionExpressionSyntax function,
         ExpressionSyntax leftExpression,
         ISymbol logger,
         Layout layout)
     {
-        var parameter = IsFailureHandler(semanticModel, lambda)
-            ? lambda switch
+        var parameter = IsFailureHandler(semanticModel, function)
+            ? function switch
             {
                 SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier,
                 ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parenthesized =>
                     parenthesized.ParameterList.Parameters[0].Identifier,
-                _ => default(SyntaxToken?),
+                AnonymousMethodExpressionSyntax { ParameterList.Parameters.Count: 1 } anonymousMethod =>
+                    anonymousMethod.ParameterList.Parameters[0].Identifier,
+                _ => default(SyntaxToken?), // also "delegate { … }", which names no parameter
             }
             : null;
 
@@ -127,7 +130,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
 
         SyntaxNode newRoot;
-        if (lambda.Body is ExpressionSyntax body)
+        if (function is LambdaExpressionSyntax { Body: ExpressionSyntax body } lambda)
         {
             // A comment after "=>" stays on that line: before the line break when the brace gets its own line,
             // behind the brace when the brace shares the line ("e => { // why").
@@ -194,7 +197,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             });
         }
 
-        if (!LoggingExtensionsInScope(semanticModel, lambda.SpanStart, logger))
+        if (!LoggingExtensionsInScope(semanticModel, function.SpanStart, logger))
         {
             newRoot = AddLoggingUsing(newRoot, layout);
         }
@@ -207,8 +210,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// (Fin, Validation). Positional arguments are mapped through the method's parameters, since v4 and v5 order
     /// them differently.
     /// </summary>
-    private static bool IsFailureHandler(SemanticModel semanticModel, LambdaExpressionSyntax lambda) =>
-        WalkUpParenthesesAndCasts(lambda).Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } argument
+    private static bool IsFailureHandler(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function) =>
+        WalkUpWrappers(function).Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } argument
         && semanticModel.GetOperation(invocation) is IInvocationOperation operation
         // An argument operation's syntax is the ArgumentSyntax, or for "(e => …)" the lambda inside it; a default
         // argument's syntax is the whole call, which is never inside one argument.
@@ -216,19 +219,21 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             argument.Span.Contains(candidate.Syntax.Span) && candidate.Parameter?.Name is "Left" or "Fail");
 
     /// <summary>
-    /// True when the Left is everything the lambda returns at that point, apart from parentheses and casts: the
-    /// expression body, or a return statement's whole expression. Not when it is one branch of a <c>?:</c> or
-    /// <c>switch</c>, where the log line would run on the other branches too.
+    /// True when the Left is everything the lambda returns at that point, apart from parentheses, casts and
+    /// <c>!</c>: the expression body, or a return statement's whole expression. Not when it is one branch of a
+    /// <c>?:</c> or <c>switch</c> or one side of <c>??</c>, where the log line would run on the other branches too.
     /// </summary>
-    private static bool IsWholeReturnedValue(ExpressionSyntax leftExpression, LambdaExpressionSyntax lambda)
+    private static bool IsWholeReturnedValue(ExpressionSyntax leftExpression, AnonymousFunctionExpressionSyntax function)
     {
-        var top = WalkUpParenthesesAndCasts(leftExpression);
-        return top == lambda.Body || top.Parent is ReturnStatementSyntax;
+        var top = WalkUpWrappers(leftExpression);
+        return top == function.Body || top.Parent is ReturnStatementSyntax;
     }
 
-    private static SyntaxNode WalkUpParenthesesAndCasts(SyntaxNode node)
+    /// <summary>The outermost expression that is still the same value: through parentheses, casts and <c>!</c>.</summary>
+    private static SyntaxNode WalkUpWrappers(SyntaxNode node)
     {
-        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax
+            || node.Parent is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
         {
             node = node.Parent;
         }
@@ -529,8 +534,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// them: locals and parameters, then fields, then properties. A logger that may be null at
     /// <paramref name="position"/> (inside the lambda) is left out.
     /// </summary>
-    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, LambdaExpressionSyntax lambda, int position) =>
-        semanticModel.LookupSymbols(lambda.SpanStart)
+    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function, int position) =>
+        semanticModel.LookupSymbols(function.SpanStart)
             .Select(symbol => symbol switch
             {
                 ILocalSymbol local => (symbol, type: local.Type, rank: 0),
