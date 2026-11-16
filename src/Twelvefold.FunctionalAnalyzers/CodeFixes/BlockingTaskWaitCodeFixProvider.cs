@@ -93,7 +93,10 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // "_depth++; … await …; _depth--;" would count on two threads, each with its own copy
         }
 
-        // Only Task wraps: ValueTask<T>.Result throws the task's own exception, the same one await throws.
+        // Only Task wraps: ValueTask<T>.Result throws the task's own exception, the same one await throws. (On a
+        // ValueTask backed by a source that hasn't finished, Result doesn't block at all and usually throws
+        // InvalidOperationException; await waits. That misuse changes with or without a catch, so no catch test
+        // can guard it. TFP003.md says so.)
         if (throwsAggregate
             && !IsValueTask(semanticModel.GetTypeInfo(taskExpression, context.CancellationToken).Type)
             && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))

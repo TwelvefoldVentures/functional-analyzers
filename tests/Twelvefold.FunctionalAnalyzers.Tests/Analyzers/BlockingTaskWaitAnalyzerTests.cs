@@ -1743,6 +1743,8 @@ public class Sample
     [InlineData("catch (TimeoutException) { return \"timeout\"; }")]
     [InlineData("catch (Exception ex) { return ex.Message; }")]
     [InlineData("catch (AggregateException) { return \"aggregate\"; }")]
+    // #15 review: offered here too. See ResultOnAnUnfinishedSourceBackedValueTaskThrowsInsteadOfBlocking.
+    [InlineData("catch (InvalidOperationException) { return \"not finished\"; }")]
     public Task CodeFixForValueTaskResultInsideTryWithTypedCatch(string catchClause) =>
         VerifyCodeFixAsync(
             ThreadingUsings + @"
@@ -1783,6 +1785,40 @@ public class Sample
         Assert.Throws<TimeoutException>(() => valueTask.Result);
         Assert.Throws<AggregateException>(() => task.Result);
 #pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
+    }
+
+    // #15 review: the one case where the fix changes what runs, with or without a try around the call. A
+    // ValueTask backed by a source (not a Task) that hasn't finished doesn't block on Result: reading it then is
+    // a misuse (CA2012), and the usual source throws. After the fix the code waits and gets the value. The fix
+    // is offered anyway, and TFP003.md says so.
+    [Fact]
+    public async Task ResultOnAnUnfinishedSourceBackedValueTaskThrowsInsteadOfBlocking()
+    {
+        var source = new ManualSource();
+
+#pragma warning disable xUnit1031, CA2012, VSTHRD002, VSTHRD104 // misuse on purpose: this is what the rule's fix replaces
+        Assert.Throws<InvalidOperationException>(() => source.Read().Result);
+#pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
+
+        var pending = source.Read();
+        source.Complete(42);
+        Assert.Equal(42, await pending.ConfigureAwait(true));
+    }
+
+    private sealed class ManualSource : System.Threading.Tasks.Sources.IValueTaskSource<int>
+    {
+        private System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore<int> _core;
+
+        public ValueTask<int> Read() => new(this, _core.Version);
+
+        public void Complete(int value) => _core.SetResult(value);
+
+        public int GetResult(short token) => _core.GetResult(token);
+
+        public System.Threading.Tasks.Sources.ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, System.Threading.Tasks.Sources.ValueTaskSourceOnCompletedFlags flags) =>
+            _core.OnCompleted(continuation, state, token, flags);
     }
 
     // BS2-FN-001: every reported way of reading the callback's own task parameter is skipped, not only ".Result"
