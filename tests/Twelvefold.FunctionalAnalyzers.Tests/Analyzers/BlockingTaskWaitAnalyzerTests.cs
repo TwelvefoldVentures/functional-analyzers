@@ -1787,7 +1787,7 @@ public class Sample
 #pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
     }
 
-    // #15 review: the one case where the fix changes what runs, with or without a try around the call. A
+    // #15 review: a case where the fix changes what runs, with or without a try around the call. A
     // ValueTask backed by a source (not a Task) that hasn't finished doesn't block on Result: reading it then is
     // a misuse (CA2012), and the usual source throws. After the fix the code waits and gets the value. The fix
     // is offered anyway, and TFP003.md says so.
@@ -1798,6 +1798,7 @@ public class Sample
 
 #pragma warning disable xUnit1031, CA2012, VSTHRD002, VSTHRD104 // misuse on purpose: this is what the rule's fix replaces
         Assert.Throws<InvalidOperationException>(() => source.Read().Result);
+        Assert.Throws<InvalidOperationException>(() => source.Read().GetAwaiter().GetResult());
 #pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
 
         // Start waiting while the source is still pending, as an await at that point would, then complete it.
