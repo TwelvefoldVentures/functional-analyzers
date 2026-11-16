@@ -21,10 +21,64 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
 {
     public static async Task VerifyFixAllAsync(string source, string actionTitle, string expected)
     {
-        var analyzer = new TAnalyzer();
         var provider = new TCodeFix();
-
         using var workspace = new AdhocWorkspace();
+        var document = AddDocument(workspace, source);
+        var diagnostics = await GetDiagnosticsAsync(document, new TAnalyzer()).ConfigureAwait(false);
+        Assert.NotEmpty(diagnostics);
+
+        var chosen = (await GetActionsAsync(provider, document, diagnostics).ConfigureAwait(false))
+            .FirstOrDefault(action => action.Title == actionTitle);
+        Assert.NotNull(chosen);
+        Assert.NotNull(chosen.EquivalenceKey);
+
+        var fixAll = await GetFixAllAsync(provider, document, diagnostics, chosen.EquivalenceKey).ConfigureAwait(false);
+        Assert.NotNull(fixAll);
+
+        Assert.Equal(expected, await ApplyAsync(fixAll, document).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Applies the one action offered for the source's single diagnostic the way a host does (through the action's
+    /// operations, which run the host's clean-up pass over the edit) and compares the text.
+    /// </summary>
+    public static async Task VerifyAppliedFixAsync(string source, string expected)
+    {
+        using var workspace = new AdhocWorkspace();
+        var document = AddDocument(workspace, source);
+        var diagnostics = await GetDiagnosticsAsync(document, new TAnalyzer()).ConfigureAwait(false);
+        var action = Assert.Single(await GetActionsAsync(new TCodeFix(), document, diagnostics).ConfigureAwait(false));
+
+        Assert.Equal(expected, await ApplyAsync(action, document).ConfigureAwait(false));
+    }
+
+    /// <summary>The title and equivalence key of every action offered for the source's diagnostics, in order.</summary>
+    public static async Task<IReadOnlyList<(string Title, string? EquivalenceKey)>> GetOfferedActionsAsync(string source)
+    {
+        using var workspace = new AdhocWorkspace();
+        var document = AddDocument(workspace, source);
+        var diagnostics = await GetDiagnosticsAsync(document, new TAnalyzer()).ConfigureAwait(false);
+        var actions = await GetActionsAsync(new TCodeFix(), document, diagnostics).ConfigureAwait(false);
+        return actions.Select(action => (action.Title, action.EquivalenceKey)).ToList();
+    }
+
+    /// <summary>
+    /// Asks the provider's Fix All provider for a fix with no equivalence key, which is what a tool does when the
+    /// action it started from has none. Returns the changed text, or null when no fix is offered.
+    /// </summary>
+    public static async Task<string?> FixAllWithoutKeyAsync(string source)
+    {
+        using var workspace = new AdhocWorkspace();
+        var document = AddDocument(workspace, source);
+        var diagnostics = await GetDiagnosticsAsync(document, new TAnalyzer()).ConfigureAwait(false);
+        Assert.NotEmpty(diagnostics);
+
+        var fixAll = await GetFixAllAsync(new TCodeFix(), document, diagnostics, equivalenceKey: null).ConfigureAwait(false);
+        return fixAll is null ? null : await ApplyAsync(fixAll, document).ConfigureAwait(false);
+    }
+
+    private static Document AddDocument(AdhocWorkspace workspace, string source)
+    {
         var references = CSharpTestOptions.Default.MetadataReferences.Concat(new[]
         {
             MetadataReference.CreateFromFile(typeof(Option<>).Assembly.Location),
@@ -34,38 +88,36 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
             .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
             .WithParseOptions(new CSharpParseOptions(LanguageVersion.Preview))
             .WithMetadataReferences(references);
-        var document = project.AddDocument("Test.cs", source);
+        return project.AddDocument("Test.cs", source);
+    }
 
-        var diagnostics = await GetDiagnosticsAsync(document, analyzer).ConfigureAwait(false);
-        Assert.NotEmpty(diagnostics);
-
-        CodeAction? chosen = null;
-        foreach (var diagnostic in diagnostics)
+    private static async Task<List<CodeAction>> GetActionsAsync(CodeFixProvider provider, Document document, ImmutableArray<Diagnostic> diagnostics)
+    {
+        var actions = new List<CodeAction>();
+        foreach (var diagnostic in diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start))
         {
-            var actions = new List<CodeAction>();
             var context = new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None);
             await provider.RegisterCodeFixesAsync(context).ConfigureAwait(false);
-            chosen ??= actions.FirstOrDefault(action => action.Title == actionTitle);
         }
 
-        Assert.NotNull(chosen);
+        return actions;
+    }
 
-        var fixAllContext = new FixAllContext(
+    private static Task<CodeAction?> GetFixAllAsync(CodeFixProvider provider, Document document, ImmutableArray<Diagnostic> diagnostics, string? equivalenceKey) =>
+        provider.GetFixAllProvider()!.GetFixAsync(new FixAllContext(
             document,
             provider,
             FixAllScope.Document,
-            chosen.EquivalenceKey,
+            equivalenceKey!,
             provider.FixableDiagnosticIds,
             new Provider(diagnostics),
-            CancellationToken.None);
-        var fixAll = await provider.GetFixAllProvider()!.GetFixAsync(fixAllContext).ConfigureAwait(false);
-        Assert.NotNull(fixAll);
+            CancellationToken.None));
 
-        var operations = await fixAll.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+    private static async Task<string> ApplyAsync(CodeAction action, Document document)
+    {
+        var operations = await action.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
         var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution.GetDocument(document.Id)!;
-        var text = await changed.GetTextAsync().ConfigureAwait(false);
-
-        Assert.Equal(expected, text.ToString());
+        return (await changed.GetTextAsync().ConfigureAwait(false)).ToString();
     }
 
     private static async Task<ImmutableArray<Diagnostic>> GetDiagnosticsAsync(Document document, DiagnosticAnalyzer analyzer)

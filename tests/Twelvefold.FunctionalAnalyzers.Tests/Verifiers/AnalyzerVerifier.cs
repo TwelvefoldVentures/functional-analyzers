@@ -182,6 +182,33 @@ internal static class AnalyzerVerifier<TAnalyzer, TCodeFix>
     }
 
     /// <summary>
+    /// Verifies the code fix in a project whose <c>.editorconfig</c> sets <paramref name="config"/>
+    /// (for example <c>("indent_size", "2")</c>).
+    /// </summary>
+    public static Task VerifyCodeFixWithConfigAsync(
+        string source,
+        string fixedSource,
+        params (string Key, string Value)[] config)
+    {
+        var descriptor = GetPrimaryDescriptor();
+        var options = GetTestOptions(descriptor);
+        foreach (var (key, value) in config)
+        {
+            options = options.AddConfigOption(key, value);
+        }
+
+        var verifier = new TestVerifier(descriptor, options);
+
+        return verifier.VerifyDiagnosticAndFixAsync(
+            source,
+            fixedSource,
+            additionalFiles: null,
+            equivalenceKey: null,
+            options: options,
+            cancellationToken: CancellationToken.None);
+    }
+
+    /// <summary>
     /// Verifies that the analyzer reports the marked diagnostic and that no code fix is offered for it.
     /// </summary>
     public static Task VerifyNoFixAsync(

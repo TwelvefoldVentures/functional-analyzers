@@ -1,11 +1,13 @@
 using System.Collections.Immutable;
 using System.Composition;
+using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Twelvefold.FunctionalAnalyzers.Helpers;
 
 namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
@@ -13,8 +15,8 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <summary>
 /// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
 /// <c>ILogger</c> local, parameter, field or property that is in scope and that the lambda can use (the edit
-/// must compile; see <see cref="CompileCheck"/>). A logger declared nullable (<c>ILogger?</c>) isn't used:
-/// LogWarning throws when it is null. With no such logger there is no fix: adding the "// TFP002"
+/// must compile; see <see cref="CompileCheck"/>). A logger that may be null where the lambda is written isn't
+/// used: LogWarning throws when it is null. With no such logger there is no fix: adding the "// TFP002"
 /// acknowledgment comment would only silence the rule.
 /// <para>
 /// The parameter is logged only when the lambda is the failure handler (<c>Left:</c> or <c>Fail:</c>). In the
@@ -23,8 +25,9 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <para>
 /// In a block body the edit adds one statement and touches nothing else: comments and preprocessor directives
 /// before the <c>return</c> stay with it (copying them could run an inactive <c>#if</c> block twice), and new
-/// lines use the document's line endings. An expression body has to become a block, which rebuilds the lambda,
-/// so a lambda with a preprocessor directive inside it gets no fix (see <see cref="Directives"/>).
+/// lines use the project's line endings. An expression body has to become a block, which rebuilds the lambda,
+/// so a lambda with a preprocessor directive inside it gets no fix (see <see cref="Directives"/>). The block is
+/// laid out here, not by the formatter, from the project's <c>.editorconfig</c> (see <see cref="Layout"/>).
 /// </para>
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(MatchWithoutLoggingCodeFixProvider))]
@@ -69,17 +72,19 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
-        foreach (var logger in FindLoggers(semanticModel, lambda))
+        var layout = Layout.Read(context.Document, root, lambda.SpanStart);
+        foreach (var logger in FindLoggers(semanticModel, lambda, leftExpression.SpanStart))
         {
-            var changed = AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger);
-            if (await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+            var changed = AddLogging(context.Document, root, semanticModel, lambda, leftExpression, logger, layout);
+            if (changed is null
+                || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
 
             context.RegisterCodeFix(
                 CodeAction.Create(
-                    title: $"Log with '{logger.Name}' before returning Left",
+                    title: $"Log with '{NameWriter.Identifier(logger.Name)}' before returning Left",
                     createChangedDocument: _ => Task.FromResult(changed),
                     equivalenceKey: nameof(MatchWithoutLoggingCodeFixProvider)),
                 context.Diagnostics);
@@ -87,13 +92,15 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
     }
 
-    private static Document AddLogging(
+    /// <returns>The edited document, or null when the log call can't be written for this logger.</returns>
+    private static Document? AddLogging(
         Document document,
         SyntaxNode root,
         SemanticModel semanticModel,
         LambdaExpressionSyntax lambda,
         ExpressionSyntax leftExpression,
-        ISymbol logger)
+        ISymbol logger,
+        Layout layout)
     {
         var parameter = IsFailureHandler(semanticModel, lambda)
             ? lambda switch
@@ -105,43 +112,54 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             }
             : null;
 
-        // Text, not ValueText: a parameter named @event must stay escaped in the call.
+        // Text, not ValueText: a parameter named @event must stay escaped in the call. So must the logger.
+        var loggerName = NameWriter.Identifier(logger.Name);
         var logCall = parameter is { } name
-            ? $"{logger.Name}.LogWarning(\"Returning Left: {{Left}}\", {name.Text});"
-            : $"{logger.Name}.LogWarning(\"Returning Left\");";
-        var newLine = NewLine(root);
+            ? $"{loggerName}.LogWarning(\"Returning Left: {{Left}}\", {name.Text});"
+            : $"{loggerName}.LogWarning(\"Returning Left\");";
+        var newLine = layout.NewLine;
         var logStatement = SyntaxFactory.ParseStatement(logCall);
+        if (logStatement.ContainsDiagnostics)
+        {
+            // A call that doesn't parse ends up as skipped text that the trivia changes below throw away, and the
+            // fix would add an empty line that still compiles. No statement, no fix.
+            return null;
+        }
 
         SyntaxNode newRoot;
         if (lambda.Body is ExpressionSyntax body)
         {
-            // Keep a comment after "=>"; the block starts on the next line.
+            // A comment after "=>" stays on that line: before the line break when the brace gets its own line,
+            // behind the brace when the brace shares the line ("e => { // why").
             var arrowTrailing = lambda.ArrowToken.TrailingTrivia;
-            var lastComment = LastIndexOfComment(arrowTrailing);
-            var arrowTrivia = lastComment < 0
-                ? SyntaxFactory.TriviaList(SyntaxFactory.EndOfLine(newLine))
-                : SyntaxFactory.TriviaList(arrowTrailing.Take(lastComment + 1)).Add(SyntaxFactory.EndOfLine(newLine));
+            var arrowComments = SyntaxFactory.TriviaList(arrowTrailing.Take(LastIndexOfComment(arrowTrailing) + 1));
+            var endOfLine = SyntaxFactory.EndOfLine(newLine);
 
             // The block is laid out here rather than by the formatter, so every host produces the same text:
-            // braces at the indentation of the line the lambda starts on, statements one level in.
-            var (indent, unit) = LineIndentation(root, lambda.SpanStart);
-            var inner = indent + unit;
-            var endOfLine = SyntaxFactory.EndOfLine(newLine);
+            // the closing brace (and an opening brace on its own line) at the indentation of the line the lambda
+            // starts on, statements one level in. No token keeps the elastic trivia SyntaxFactory gives by
+            // default: a host's clean-up pass rewrites the white space around those with its own settings.
+            var indent = LineIndentation(root, lambda.SpanStart);
+            var inner = indent + layout.IndentUnit;
+            var openBrace = layout.BraceOnNewLine
+                ? SyntaxFactory.Token(SyntaxFactory.TriviaList(SyntaxFactory.Whitespace(indent)), SyntaxKind.OpenBraceToken, SyntaxFactory.TriviaList(endOfLine))
+                : SyntaxFactory.Token(SyntaxFactory.TriviaList(), SyntaxKind.OpenBraceToken, arrowComments.Add(endOfLine));
+            var arrowTrivia = layout.BraceOnNewLine ? arrowComments.Add(endOfLine) : SyntaxFactory.TriviaList(SyntaxFactory.Space);
             var block = SyntaxFactory.Block(
-                SyntaxFactory.Token(SyntaxKind.OpenBraceToken)
-                    .WithLeadingTrivia(SyntaxFactory.Whitespace(indent))
-                    .WithTrailingTrivia(endOfLine),
+                openBrace,
                 SyntaxFactory.List(new StatementSyntax[]
                 {
                     logStatement.WithLeadingTrivia(SyntaxFactory.Whitespace(inner)).WithTrailingTrivia(endOfLine),
-                    SyntaxFactory.ReturnStatement(body.WithoutTrivia())
-                        .WithReturnKeyword(SyntaxFactory.Token(SyntaxKind.ReturnKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-                        .WithLeadingTrivia(CommentLines(body.GetLeadingTrivia(), inner, endOfLine).Add(SyntaxFactory.Whitespace(inner)))
-                        .WithTrailingTrivia(endOfLine),
+                    SyntaxFactory.ReturnStatement(
+                        attributeLists: default,
+                        returnKeyword: SyntaxFactory.Token(
+                            CommentLines(body.GetLeadingTrivia(), inner, endOfLine).Add(SyntaxFactory.Whitespace(inner)),
+                            SyntaxKind.ReturnKeyword,
+                            SyntaxFactory.TriviaList(SyntaxFactory.Space)),
+                        expression: body.WithoutTrivia(),
+                        semicolonToken: SyntaxFactory.Token(SyntaxFactory.TriviaList(), SyntaxKind.SemicolonToken, SyntaxFactory.TriviaList(endOfLine))),
                 }),
-                SyntaxFactory.Token(SyntaxKind.CloseBraceToken)
-                    .WithLeadingTrivia(SyntaxFactory.Whitespace(indent))
-                    .WithTrailingTrivia(body.GetTrailingTrivia()));
+                SyntaxFactory.Token(SyntaxFactory.TriviaList(SyntaxFactory.Whitespace(indent)), SyntaxKind.CloseBraceToken, body.GetTrailingTrivia()));
             var newLambda = lambda
                 .WithExpressionBody(null)
                 .WithBlock(block)
@@ -154,7 +172,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             var statement = leftExpression.FirstAncestorOrSelf<StatementSyntax>();
             if (statement is null)
             {
-                return document;
+                return null;
             }
 
             // Nothing before the return is copied. Preprocessor lines in its leading trivia (an #endif closing an
@@ -178,7 +196,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         if (!LoggingExtensionsInScope(semanticModel, lambda.SpanStart, logger))
         {
-            newRoot = AddLoggingUsing(newRoot, newLine);
+            newRoot = AddLoggingUsing(newRoot, layout);
         }
 
         return document.WithSyntaxRoot(newRoot);
@@ -231,16 +249,12 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return SyntaxFactory.TriviaList(leading.Skip(start));
     }
 
-    /// <summary>
-    /// The leading whitespace of the line that contains <paramref name="position"/>, and one indentation level:
-    /// a tab when that line is indented with tabs, otherwise four spaces.
-    /// </summary>
-    private static (string Indent, string Unit) LineIndentation(SyntaxNode root, int position)
+    /// <summary>The leading whitespace of the line that contains <paramref name="position"/>.</summary>
+    private static string LineIndentation(SyntaxNode root, int position)
     {
         var text = root.GetText();
         var line = text.ToString(text.Lines.GetLineFromPosition(position).Span);
-        var indent = line.Substring(0, line.Length - line.TrimStart(' ', '\t').Length);
-        return (indent, indent.StartsWith("\t", StringComparison.Ordinal) ? "\t" : "    ");
+        return line.Substring(0, line.Length - line.TrimStart(' ', '\t').Length);
     }
 
     private static string LineTextBefore(SyntaxNode root, int position)
@@ -282,8 +296,119 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return -1;
     }
 
+    /// <summary>
+    /// How the fix lays out the lines it adds. The fix writes its own white space (no formatter, so every host
+    /// gives the same text), which means it has to read the project's settings itself. From <c>.editorconfig</c>:
+    /// <c>end_of_line</c>, <c>indent_style</c>, <c>indent_size</c>, <c>csharp_new_line_before_open_brace</c>
+    /// and <c>csharp_using_directive_placement</c>. What isn't set comes from the document: its first line
+    /// break, and the step its own lines are indented by.
+    /// </summary>
+    private readonly struct Layout
+    {
+        private Layout(string newLine, string indentUnit, bool braceOnNewLine, bool usingsInsideNamespace)
+        {
+            NewLine = newLine;
+            IndentUnit = indentUnit;
+            BraceOnNewLine = braceOnNewLine;
+            UsingsInsideNamespace = usingsInsideNamespace;
+        }
+
+        public string NewLine { get; }
+
+        /// <summary>One level of indentation: a tab or a run of spaces.</summary>
+        public string IndentUnit { get; }
+
+        /// <summary>False when the lambda's opening brace stays on the line of the <c>=></c>.</summary>
+        public bool BraceOnNewLine { get; }
+
+        public bool UsingsInsideNamespace { get; }
+
+        /// <param name="position">A position on the line the edit starts on, for the tabs-or-spaces fallback.</param>
+        public static Layout Read(Document document, SyntaxNode root, int position)
+        {
+            var options = document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GetOptions(root.SyntaxTree);
+            string? Value(string key) => options.TryGetValue(key, out var value) ? value.Trim() : null;
+
+            var newLine = Value("end_of_line") switch
+            {
+                var value when Is(value, "lf") => "\n",
+                var value when Is(value, "crlf") => "\r\n",
+                var value when Is(value, "cr") => "\r",
+                _ => DocumentNewLine(root),
+            };
+
+            var text = root.GetText();
+            var style = Value("indent_style");
+            string indentUnit;
+            if (Is(style, "tab"))
+            {
+                indentUnit = "\t";
+            }
+            else if (int.TryParse(Value("indent_size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size > 0)
+            {
+                indentUnit = new string(' ', size);
+            }
+            else if (!Is(style, "space") && LineIndentation(root, position).StartsWith("\t", StringComparison.Ordinal))
+            {
+                indentUnit = "\t";
+            }
+            else
+            {
+                indentUnit = new string(' ', DocumentIndentStep(text));
+            }
+
+            // The option lists the constructs whose brace goes on a new line, or says "all" or "none". Unset
+            // means "all", the C# default.
+            var braces = Value("csharp_new_line_before_open_brace");
+            var braceOnNewLine = braces is null
+                || Is(braces, "all")
+                || braces.Split(',').Any(kind => Is(kind.Trim(), "lambdas"));
+
+            // "inside_namespace" or "inside_namespace:warning".
+            var placement = Value("csharp_using_directive_placement")?.Split(':')[0].Trim();
+
+            return new Layout(newLine, indentUnit, braceOnNewLine, Is(placement, "inside_namespace"));
+        }
+
+        private static bool Is(string? value, string expected) => string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The step the document's own lines are indented by: the most common increase in leading spaces from
+        /// one line to the next (the smaller one on a tie), or four when no line is indented with spaces.
+        /// </summary>
+        private static int DocumentIndentStep(SourceText text)
+        {
+            var steps = new Dictionary<int, int>();
+            var previous = -1;
+            foreach (var line in text.Lines)
+            {
+                var content = text.ToString(line.Span);
+                if (string.IsNullOrWhiteSpace(content))
+                {
+                    continue;
+                }
+
+                var indent = content.Length - content.TrimStart(' ').Length;
+                if (content[indent] == '\t')
+                {
+                    previous = -1; // a tab-indented line says nothing about the space step
+                    continue;
+                }
+
+                if (previous >= 0 && indent > previous)
+                {
+                    steps[indent - previous] = steps.TryGetValue(indent - previous, out var count) ? count + 1 : 1;
+                }
+
+                previous = indent;
+            }
+
+            return steps.Count == 0 ? 4 : steps.OrderByDescending(step => step.Value).ThenBy(step => step.Key).First().Key;
+        }
+    }
+
     /// <summary>The document's line ending, taken from its first line break.</summary>
-    private static string NewLine(SyntaxNode root)
+    private static string DocumentNewLine(SyntaxNode root)
     {
         var endOfLine = root.DescendantTrivia(descendIntoTrivia: true).FirstOrDefault(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
         return endOfLine.IsKind(SyntaxKind.EndOfLineTrivia) ? endOfLine.ToString() : "\n"; // a one-line file: any choice is consistent with it
@@ -294,11 +419,14 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// or, when the file has none, after the usings of the innermost namespace around the fix that has some.
     /// It goes after the last of those usings that sits outside every <c>#if</c> group, so it applies in every
     /// build configuration; when they are all conditional, there is no safe place and the using isn't added (the
-    /// compile check then drops that logger). In a file with no usings at all it goes at the top, below the file
-    /// header: the comments before the first doc comment or directive.
+    /// compile check then drops that logger). In a file with no usings at all there is nothing to follow, so
+    /// <c>csharp_using_directive_placement</c> decides: inside the outermost namespace around the fix when it says
+    /// <c>inside_namespace</c>, otherwise at the top, below the file header (the comments before the first doc
+    /// comment or directive).
     /// </summary>
-    private static SyntaxNode AddLoggingUsing(SyntaxNode root, string newLine)
+    private static SyntaxNode AddLoggingUsing(SyntaxNode root, Layout layout)
     {
+        var newLine = layout.NewLine;
         if (root is not CompilationUnitSyntax unit)
         {
             return root;
@@ -320,6 +448,25 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return InsertAfterUnconditionalUsing(unit, namespaceWithUsings.Usings, directive) is { } usings
                 ? unit.ReplaceNode(namespaceWithUsings, namespaceWithUsings.WithUsings(usings))
                 : unit;
+        }
+
+        var outerNamespace = inserted?.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().LastOrDefault();
+        if (layout.UsingsInsideNamespace && outerNamespace is { Members.Count: > 0 })
+        {
+            // First thing in the namespace, at its members' indentation, then a blank line. After "namespace X;"
+            // a blank line goes in front as well.
+            var endOfLine = SyntaxFactory.EndOfLine(newLine);
+            var first = outerNamespace.Members[0];
+            var memberLeading = first.GetLeadingTrivia();
+            var separated = memberLeading.Count > 0 && memberLeading[0].IsKind(SyntaxKind.EndOfLineTrivia)
+                ? first
+                : first.WithLeadingTrivia(memberLeading.Insert(0, endOfLine));
+            var usingLeading = outerNamespace is FileScopedNamespaceDeclarationSyntax
+                ? SyntaxFactory.TriviaList(endOfLine)
+                : Indentation(first);
+            return unit.ReplaceNode(
+                outerNamespace,
+                outerNamespace.ReplaceNode(first, separated).WithUsings(SyntaxFactory.SingletonList(directive.WithLeadingTrivia(usingLeading))));
         }
 
         // No usings anywhere: the file header stays first, then the using and a blank line. A doc comment or a
@@ -379,9 +526,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// The ILogger locals, parameters, fields and properties in scope at the lambda, in the order the fix prefers
-    /// them: locals and parameters, then fields, then properties.
+    /// them: locals and parameters, then fields, then properties. A logger that may be null at
+    /// <paramref name="position"/> (inside the lambda) is left out.
     /// </summary>
-    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, LambdaExpressionSyntax lambda) =>
+    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, LambdaExpressionSyntax lambda, int position) =>
         semanticModel.LookupSymbols(lambda.SpanStart)
             .Select(symbol => symbol switch
             {
@@ -392,10 +540,28 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 _ => (symbol, type: (ITypeSymbol?)null, rank: int.MaxValue),
             })
             .Where(candidate => candidate.type is not null
-                && candidate.type.NullableAnnotation != NullableAnnotation.Annotated
-                && IsLogger(candidate.type))
+                && IsLogger(candidate.type)
+                && !MayBeNull(semanticModel, position, candidate.symbol, candidate.type))
             .OrderBy(candidate => candidate.rank)
             .Select(candidate => candidate.symbol);
+
+    /// <summary>
+    /// Asks the compiler whether the logger can be null where the log call will go. The declared type doesn't
+    /// say: with nullable analysis on, every <c>var</c> local has an annotated type ("ILogger?") even when it
+    /// was just assigned a logger, and a parameter declared <c>ILogger?</c> is safe after a null check. Where no
+    /// analysis runs (nullable warnings off), the declaration is all there is.
+    /// </summary>
+    private static bool MayBeNull(SemanticModel semanticModel, int position, ISymbol logger, ITypeSymbol type)
+    {
+        var name = SyntaxFactory.IdentifierName(SyntaxFactory.Identifier(logger.Name));
+        var flowState = semanticModel.GetSpeculativeTypeInfo(position, name, SpeculativeBindingOption.BindAsExpression).Nullability.FlowState;
+        return flowState switch
+        {
+            NullableFlowState.NotNull => false,
+            NullableFlowState.MaybeNull => true,
+            _ => type.NullableAnnotation == NullableAnnotation.Annotated,
+        };
+    }
 
     private static bool IsLogger(ITypeSymbol type) =>
         IsLoggerInterface(type) || type.AllInterfaces.Any(IsLoggerInterface);

@@ -132,6 +132,9 @@ A: No. Without LanguageExt there is nothing for TFP001–003 to match, so they s
 **Q: Why doesn't TFP001 offer a fix for my `Either<MyError, T>`?**
 A: The fix would have to guess how to build `MyError` from an exception, and it would guess wrong more often than right. The diagnostic still reports, so you write the `Left` yourself.
 
+**Q: `dotnet format` left some TFP001 warnings unfixed. Why?**
+A: It applies one kind of TFP001 fix per run (Left or Fin), so run it again for the other. It never applies the `Option` fix, which drops the exception: apply that one in your editor, where you see what it does. See [TFP001](docs/rules/TFP001.md#with-dotnet-format).
+
 **Q: Why is there no TFP002 fix in my static helper?**
 A: The fix needs an `ILogger` it can reach from the lambda, and it only offers an edit that compiles. In a static method an instance `_logger` field isn't reachable. Pass the logger in as a parameter of the static method and the fix will use it. Inside a `static` lambda or static local function, only a static logger or one declared inside it will do, because nothing from outside can be captured.
 

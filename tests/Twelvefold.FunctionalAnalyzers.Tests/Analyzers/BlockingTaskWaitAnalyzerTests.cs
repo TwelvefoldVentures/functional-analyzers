@@ -926,6 +926,12 @@ public class Sample
     // BS2-FX-002: a lock taken in a local function or lambda of the same member is still taken by that member.
     [InlineData("void Acquire() => Monitor.Enter(Gate); Acquire();")]
     [InlineData("Action take = () => Monitor.Enter(Gate); take();")]
+    [InlineData("var gate = new Lock(); gate.Enter();")]
+    [InlineData("var gate = new Lock(); using (gate.EnterScope()) { }")]
+    // PR #13 review: a lock method used as a method group takes the lock when the delegate runs.
+    [InlineData("Action enter = new ReaderWriterLockSlim().EnterWriteLock; enter();")]
+    [InlineData("Func<bool> take = new Mutex().WaitOne; take();")]
+    [InlineData("Action<object> enter = Monitor.Enter; enter(Gate);")]
     public Task NoCodeFixInFunctionThatTakesThreadAffineLock(string takeLock) =>
         VerifyNoFixAsync(ThreadingUsings + @"
 public class Sample
@@ -937,6 +943,46 @@ public class Sample
         " + takeLock + @"
         var value = input[|.Result|];
         return value.IfNone(0);
+    }
+}");
+
+    // Owner call (PR E): a member that releases a thread-bound lock holds it across the blocking call, even when
+    // a caller or a callee took it. After an await the release can run on another thread and throw.
+    [Theory]
+    [InlineData("Monitor.Exit(Gate);")]
+    [InlineData("Slim.ExitWriteLock();")]
+    [InlineData("Slim.ExitReadLock();")]
+    [InlineData("Slim.ExitUpgradeableReadLock();")]
+    [InlineData("Legacy.ReleaseWriterLock();")]
+    [InlineData("Legacy.ReleaseReaderLock();")]
+    [InlineData("Legacy.DowngradeFromWriterLock(ref Cookie);")]
+    [InlineData("Owned.ReleaseMutex();")]
+    [InlineData("Owned?.ReleaseMutex();")]
+    [InlineData("Spin.Exit();")]
+    [InlineData("Modern.Exit();")]
+    [InlineData("Action exit = Slim.ExitWriteLock; exit();")]
+    public Task NoCodeFixInMemberThatReleasesThreadAffineLock(string release) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+    private static readonly ReaderWriterLockSlim Slim = new ReaderWriterLockSlim();
+    private static readonly ReaderWriterLock Legacy = new ReaderWriterLock();
+    private static readonly Mutex Owned = new Mutex();
+    private static readonly Lock Modern = new Lock();
+    public static SpinLock Spin;
+    public static LockCookie Cookie;
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            return input[|.Result|].IfNone(0);
+        }
+        finally
+        {
+            " + release + @"
+        }
     }
 }");
 

@@ -22,8 +22,9 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// LanguageExt types) gets no fix; the diagnostic still reports. So does a throw inside a <c>try</c> block with
 /// <c>catch</c> clauses in the same function: a return would skip the catch that the throw runs. And so does a
 /// throw with a preprocessor directive inside it (see <see cref="Directives"/>).
-/// Each kind of failure has its own equivalence key, so Fix All for "Return Left" doesn't also apply the Option fix,
-/// which drops the exception.
+/// Left and Fin each have their own equivalence key, so Fix All applies one kind. The Option fix drops the
+/// exception and is never applied in bulk: it has no equivalence key, and the Fix All provider refuses a request
+/// without one (see <see cref="KeyedFixesOnly"/>).
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
 /// The fix is only offered when the edited document compiles (see <see cref="CompileCheck"/>).
 /// </summary>
@@ -34,7 +35,26 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.ThrowInFunctionalReturn);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => KeyedFixesOnly.Instance;
+
+    /// <summary>
+    /// The batch fixer, except that a Fix All without an equivalence key does nothing. An IDE only offers Fix All
+    /// for an action that has a key. <c>dotnet format</c> doesn't ask: it starts from the first diagnostic's
+    /// action, and when that is "Return None" the key is missing. The batch fixer treats a missing key as a key
+    /// like any other, so it would turn every Option throw into None and drop every exception, with no title shown.
+    /// </summary>
+    private sealed class KeyedFixesOnly : FixAllProvider
+    {
+        public static readonly KeyedFixesOnly Instance = new();
+
+        public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
+            WellKnownFixAllProviders.BatchFixer.GetSupportedFixAllScopes();
+
+        public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext) =>
+            fixAllContext.CodeActionEquivalenceKey is null
+                ? Task.FromResult<CodeAction?>(null)
+                : WellKnownFixAllProviders.BatchFixer.GetFixAsync(fixAllContext);
+    }
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -122,7 +142,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             CodeAction.Create(
                 title: title,
                 createChangedDocument: _ => Task.FromResult(changed),
-                equivalenceKey: nameof(ThrowInFunctionalReturnCodeFixProvider) + "." + kind),
+                equivalenceKey: kind is null ? null : nameof(ThrowInFunctionalReturnCodeFixProvider) + "." + kind),
             context.Diagnostics);
     }
 
@@ -232,10 +252,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         NameWriter names,
         bool isBranch,
         out string title,
-        out string kind)
+        out string? kind)
     {
         title = "Return a failure instead of throwing";
-        kind = string.Empty;
+        kind = null;
         const string errorType = "LanguageExt.Common.Error";
 
         if (FunctionalTypeInspector.IsEither(valueType))
@@ -277,7 +297,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         if (FunctionalTypeInspector.IsOption(valueType))
         {
             title = "Return None instead of throwing (drops the exception)";
-            kind = "None";
+            kind = null; // no Fix All for this one: an exception is dropped one at a time, with the title in view
             return $"{names.Receiver(valueType)}.None";
         }
 

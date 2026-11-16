@@ -835,6 +835,472 @@ public class C
             Right: value => Prelude.Right<Error, int>(value));
 }"));
 
+    private const string KeywordLogger = @"
+public class Sample
+{
+    private readonly ILogger @event;
+
+    public Sample(ILogger logger) => @event = logger;
+";
+
+    // BS2-FX-007: a logger named with a keyword stays escaped in the call. Unescaped, the call didn't parse and
+    // the fix left an empty line behind.
+    [Fact]
+    public Task CodeFixEscapesKeywordLoggerName() =>
+        VerifyCodeFixAsync(
+            Usings + KeywordLogger + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + KeywordLogger + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                @event.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixEscapesKeywordLoggerNameInBlock() =>
+        VerifyCodeFixAsync(
+            Usings + KeywordLogger + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                return [|Prelude.Left<Error, int>(e)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + KeywordLogger + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+                @event.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public async Task CodeFixTitleNamesKeywordLoggerAsWritten()
+    {
+        var actions = await FixAllVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.GetOfferedActionsAsync(
+            Usings + KeywordLogger + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => Prelude.Left<Error, int>(e),
+            Right: value => Prelude.Right<Error, int>(value));
+}").ConfigureAwait(true);
+
+        Assert.Equal("Log with '@event' before returning Left", Assert.Single(actions).Title);
+    }
+
+    // BS2-FX-008 / BS2-CF-001: with nullable analysis on, every "var" local has an annotated type, so the
+    // annotation says nothing. What counts is whether the logger can be null where the lambda is written.
+    [Theory]
+    [InlineData("#nullable enable")]
+    [InlineData("#nullable enable warnings")]
+    [InlineData("#nullable enable annotations")]
+    [InlineData("#nullable disable")]
+    public Task CodeFixUsesVarLoggerLocal(string nullable) =>
+        VerifyCodeFixAsync(
+            Usings + nullable + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var logger = factory.CreateLogger(""Sample"");
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            Usings + nullable + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var logger = factory.CreateLogger(""Sample"");
+        return result.Match(
+            Left: e =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // The local the user just created wins over the field, as the docs say (locals first).
+    [Fact]
+    public Task CodeFixPrefersVarLoggerLocalOverField() =>
+        VerifyCodeFixAsync(
+            Usings + "#nullable enable" + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var logger = factory.CreateLogger(""Sample"");
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            Usings + "#nullable enable" + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory)
+    {
+        var logger = factory.CreateLogger(""Sample"");
+        return result.Match(
+            Left: e =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // A logger that may be null where the lambda is written still isn't used, however it is declared.
+    [Theory]
+    [InlineData("var logger = enabled ? factory.CreateLogger(\"Sample\") : null;")]
+    [InlineData("ILogger? logger = enabled ? factory.CreateLogger(\"Sample\") : null;")]
+    public Task NoCodeFixWithLoggerLocalThatMayBeNull(string declaration) =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILoggerFactory factory, bool enabled)
+    {
+        " + declaration + @"
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // Where nullable warnings are off the compiler tracks nothing, so the declaration decides.
+    [Theory]
+    [InlineData("#nullable enable annotations")]
+    [InlineData("#nullable disable")]
+    public Task NoCodeFixWithLoggerDeclaredNullableWhereNothingIsTracked(string nullable) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoFixAsync(
+            Usings + nullable + @"
+public class Sample
+{
+    private readonly ILogger? _logger;
+
+    public Sample(ILogger? logger = null) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            allowedCompilerDiagnostics: ["CS8632"]);
+
+    // And a logger declared nullable is used once the compiler knows it is set.
+    [Fact]
+    public Task CodeFixUsesNullableLoggerAfterNullCheck() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger? logger)
+    {
+        if (logger is null)
+        {
+            return result;
+        }
+
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger? logger)
+    {
+        if (logger is null)
+        {
+            return result;
+        }
+
+        return result.Match(
+            Left: e =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    private const string TwoSpaceSource = @"
+namespace App {
+  public class Probe {
+    private readonly ILogger _log;
+
+    public Probe(ILogger log) {
+      _log = log;
+    }
+
+    public Either<Error, int> Handle(Either<Error, int> input) {
+      return input.Match(Right: r => r, Left: e => [|Prelude.Left<Error, int>(e)|]);
+    }
+  }
+}";
+
+    private static string TwoSpaceFixed(string block) => @"
+namespace App {
+  public class Probe {
+    private readonly ILogger _log;
+
+    public Probe(ILogger log) {
+      _log = log;
+    }
+
+    public Either<Error, int> Handle(Either<Error, int> input) {
+      return input.Match(Right: r => r, Left: e =>" + block + @");
+    }
+  }
+}";
+
+    private static Task VerifyCodeFixWithConfigAsync(string source, string fixedSource, params (string Key, string Value)[] config) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyCodeFixWithConfigAsync(source, fixedSource, config);
+
+    // BS2-CF-002: the block is laid out by hand, so it has to read the project's formatting settings itself.
+    // Otherwise the fixed code fails IDE0055 and "dotnet format --verify-no-changes".
+    [Fact]
+    public Task CodeFixFollowsEditorConfigIndentAndBraceStyle() =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + TwoSpaceSource,
+            Usings + TwoSpaceFixed(@" {
+        _log.LogWarning(""Returning Left: {Left}"", e);
+        return Prelude.Left<Error, int>(e);
+      }"),
+            ("indent_style", "space"),
+            ("indent_size", "2"),
+            ("csharp_new_line_before_open_brace", "none"));
+
+    // With no settings, the indentation step is the document's own (two spaces here), and the brace gets its own
+    // line, which is the C# default.
+    [Fact]
+    public Task CodeFixFollowsTheDocumentsIndentationWithoutEditorConfig() =>
+        VerifyCodeFixAsync(
+            Usings + TwoSpaceSource,
+            Usings + TwoSpaceFixed(@"
+      {
+        _log.LogWarning(""Returning Left: {Left}"", e);
+        return Prelude.Left<Error, int>(e);
+      }"));
+
+    // csharp_new_line_before_open_brace lists the constructs whose brace goes on a new line, or "all" or "none".
+    [Theory]
+    [InlineData("all", true)]
+    [InlineData("lambdas", true)]
+    [InlineData("methods, lambdas, types", true)]
+    [InlineData("none", false)]
+    [InlineData("methods, types", false)]
+    public Task CodeFixPutsTheBraceWhereEditorConfigSays(string newLineBeforeOpenBrace, bool ownLine) =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>" + (ownLine ? "\n            {" : " {") + @"
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            ("csharp_new_line_before_open_brace", newLineBeforeOpenBrace));
+
+    // A comment after "=>" stays on that line, behind the brace when the brace shares the line.
+    [Fact]
+    public Task CodeFixKeepsCommentAfterArrowBehindSameLineBrace() =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => // handed on
+                [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => { // handed on
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            ("csharp_new_line_before_open_brace", "none"));
+
+    // indent_size and indent_style win over what the file happens to use.
+    [Theory]
+    [InlineData("indent_size", "2", "              ")]
+    [InlineData("indent_size", "8", "                    ")]
+    [InlineData("indent_style", "tab", "            \t")]
+    public Task CodeFixIndentsByEditorConfig(string key, string value, string inner) =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>
+            {
+" + inner + @"_logger.LogWarning(""Returning Left: {Left}"", e);
+" + inner + @"return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            (key, value));
+
+    // end_of_line wins over the document's own line endings for the lines the fix adds.
+    [Fact]
+    public Task CodeFixUsesEditorConfigEndOfLine() =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: e =>" + "\r\n            {\r\n" + @"                _logger.LogWarning(""Returning Left: {Left}"", e);" + "\r\n" + @"                return Prelude.Left<Error, int>(e);" + "\r\n" + @"            },
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            ("end_of_line", "crlf"));
+
+    // BS2-FX-010: applied the way a host applies it (with its clean-up pass), a CRLF file indented with tabs
+    // keeps CRLF and tabs on every line of the new block.
+    [Fact]
+    public Task AppliedFixKeepsCrlfAndTabs() =>
+        FixAllVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyAppliedFixAsync(
+            Crlf(Usings + @"
+public class Sample
+{
+	private readonly ILogger _logger;
+
+	public Sample(ILogger logger) => _logger = logger;
+
+	public Either<Error, int> Handle(Either<Error, int> result) =>
+		result.Match(
+			Left: e => Prelude.Left<Error, int>(e), // note
+			Right: value => Prelude.Right<Error, int>(value));
+}"),
+            Crlf(Usings + @"
+public class Sample
+{
+	private readonly ILogger _logger;
+
+	public Sample(ILogger logger) => _logger = logger;
+
+	public Either<Error, int> Handle(Either<Error, int> result) =>
+		result.Match(
+			Left: e =>
+			{
+				_logger.LogWarning(""Returning Left: {Left}"", e);
+				return Prelude.Left<Error, int>(e);
+			}, // note
+			Right: value => Prelude.Right<Error, int>(value));
+}"));
+
+    private const string NoUsingsMembers = @"public sealed class Service
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public Service(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> input) =>
+        input.Match(Right: r => r, Left: e => [|LanguageExt.Prelude.Left<string, int>(e)|]);
+}";
+
+    private const string NoUsingsMembersFixed = @"public sealed class Service
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public Service(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public LanguageExt.Either<string, int> Handle(LanguageExt.Either<string, int> input) =>
+        input.Match(Right: r => r, Left: e =>
+        {
+            _logger.LogWarning(""Returning Left: {Left}"", e);
+            return LanguageExt.Prelude.Left<string, int>(e);
+        });
+}";
+
+    private static string Indented(string source) =>
+        string.Join("\n", source.Split('\n').Select(line => line.Length == 0 ? line : "    " + line));
+
+    // BS2-CF-006: in a file with no usings to follow, csharp_using_directive_placement decides where the new one
+    // goes (IDE0065 otherwise). The value can carry a severity suffix.
+    [Theory]
+    [InlineData("inside_namespace")]
+    [InlineData("inside_namespace:warning")]
+    public Task CodeFixAddsUsingInsideNamespaceWhenEditorConfigSaysSo(string placement) =>
+        VerifyCodeFixWithConfigAsync(
+            @"// Copyright (c) Probe.
+namespace App
+{
+" + Indented(NoUsingsMembers) + @"
+}",
+            @"// Copyright (c) Probe.
+namespace App
+{
+    using Microsoft.Extensions.Logging;
+
+" + Indented(NoUsingsMembersFixed) + @"
+}",
+            ("csharp_using_directive_placement", placement));
+
+    [Fact]
+    public Task CodeFixAddsUsingInsideFileScopedNamespaceWhenEditorConfigSaysSo() =>
+        VerifyCodeFixWithConfigAsync(
+            @"// Copyright (c) Probe.
+namespace App;
+
+" + NoUsingsMembers,
+            @"// Copyright (c) Probe.
+namespace App;
+
+using Microsoft.Extensions.Logging;
+
+" + NoUsingsMembersFixed,
+            ("csharp_using_directive_placement", "inside_namespace"));
+
+    // Outside is the default, and the only choice in a file without a namespace.
+    [Theory]
+    [InlineData("outside_namespace", "namespace App;\n\n")]
+    [InlineData("inside_namespace", "")]
+    public Task CodeFixAddsUsingAtTheTopOtherwise(string placement, string namespaceLine) =>
+        VerifyCodeFixWithConfigAsync(
+            namespaceLine + NoUsingsMembers,
+            "using Microsoft.Extensions.Logging;\n\n" + namespaceLine + NoUsingsMembersFixed,
+            ("csharp_using_directive_placement", placement));
+
     private static string Crlf(string source) => source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
 
     // A return that doesn't start its line gets the log call on the same line.
