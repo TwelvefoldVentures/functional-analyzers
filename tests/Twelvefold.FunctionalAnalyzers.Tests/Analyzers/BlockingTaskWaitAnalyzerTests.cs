@@ -1800,7 +1800,9 @@ public class Sample
         Assert.Throws<InvalidOperationException>(() => source.Read().Result);
 #pragma warning restore xUnit1031, CA2012, VSTHRD002, VSTHRD104
 
-        var pending = source.Read();
+        // Start waiting while the source is still pending, as an await at that point would, then complete it.
+        var pending = source.Read().AsTask();
+        Assert.False(pending.IsCompleted);
         source.Complete(42);
         Assert.Equal(42, await pending.ConfigureAwait(true));
     }
