@@ -1891,4 +1891,62 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // Run-2 functional report (under BS2-FN-007): a Left behind "!" or on either side of "??" is a value the
+    // lambda can return, like a branch of ?: or switch.
+    [Theory]
+    [InlineData("left => [|Prelude.Left<Error, int>(left)|]!")]
+    [InlineData("left => fallback ?? [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData("left => (fallback ?? ([|Prelude.Left<Error, int>(left)|]))!")]
+    [InlineData("left => { return fallback ?? [|Prelude.Left<Error, int>(left)|]; }")]
+    public Task ReportsLeftBehindNullForgivingOrCoalesce(string handler) =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int>? fallback)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // With "!" the Left is still everything the lambda returns, so the fix applies.
+    [Fact]
+    public Task CodeFixLogsBeforeLeftBehindNullForgiving() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left => [|Prelude.Left<Error, int>(left)|]!,
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, ILogger logger)
+        => result.Match(
+            Left: left =>
+            {
+                logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(left)!;
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // On the right of "??" the Left is returned only when the left side is null: one branch, so no fix.
+    [Fact]
+    public Task NoCodeFixWhenLeftIsOneSideOfCoalesce() =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int>? fallback, ILogger logger)
+        => result.Match(
+            Left: left => fallback ?? [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }

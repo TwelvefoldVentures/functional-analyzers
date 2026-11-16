@@ -211,7 +211,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// them differently.
     /// </summary>
     private static bool IsFailureHandler(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function) =>
-        WalkUpParenthesesAndCasts(function).Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } argument
+        WalkUpWrappers(function).Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } argument
         && semanticModel.GetOperation(invocation) is IInvocationOperation operation
         // An argument operation's syntax is the ArgumentSyntax, or for "(e => …)" the lambda inside it; a default
         // argument's syntax is the whole call, which is never inside one argument.
@@ -219,19 +219,21 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             argument.Span.Contains(candidate.Syntax.Span) && candidate.Parameter?.Name is "Left" or "Fail");
 
     /// <summary>
-    /// True when the Left is everything the lambda returns at that point, apart from parentheses and casts: the
-    /// expression body, or a return statement's whole expression. Not when it is one branch of a <c>?:</c> or
-    /// <c>switch</c>, where the log line would run on the other branches too.
+    /// True when the Left is everything the lambda returns at that point, apart from parentheses, casts and
+    /// <c>!</c>: the expression body, or a return statement's whole expression. Not when it is one branch of a
+    /// <c>?:</c> or <c>switch</c> or one side of <c>??</c>, where the log line would run on the other branches too.
     /// </summary>
     private static bool IsWholeReturnedValue(ExpressionSyntax leftExpression, AnonymousFunctionExpressionSyntax function)
     {
-        var top = WalkUpParenthesesAndCasts(leftExpression);
+        var top = WalkUpWrappers(leftExpression);
         return top == function.Body || top.Parent is ReturnStatementSyntax;
     }
 
-    private static SyntaxNode WalkUpParenthesesAndCasts(SyntaxNode node)
+    /// <summary>The outermost expression that is still the same value: through parentheses, casts and <c>!</c>.</summary>
+    private static SyntaxNode WalkUpWrappers(SyntaxNode node)
     {
-        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax
+            || node.Parent is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
         {
             node = node.Parent;
         }

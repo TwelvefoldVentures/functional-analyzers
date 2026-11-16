@@ -123,14 +123,19 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// The values an expression can return, looking through parentheses, casts and the branches of <c>?:</c> and
-    /// <c>switch</c> expressions: in <c>c ? Left(e) : Right(0)</c>, both calls.
+    /// The values an expression can return, looking through parentheses, casts, the null-forgiving <c>!</c>, the
+    /// branches of <c>?:</c> and <c>switch</c> expressions and both sides of <c>??</c>: in
+    /// <c>c ? Left(e) : Right(0)</c>, both calls.
     /// </summary>
     private static IEnumerable<ExpressionSyntax> ReturnedValues(ExpressionSyntax expression) =>
         expression switch
         {
             ParenthesizedExpressionSyntax parenthesized => ReturnedValues(parenthesized.Expression),
             CastExpressionSyntax cast => ReturnedValues(cast.Expression),
+            PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression) =>
+                ReturnedValues(postfix.Operand),
+            BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression) =>
+                ReturnedValues(coalesce.Left).Concat(ReturnedValues(coalesce.Right)),
             ConditionalExpressionSyntax conditional => ReturnedValues(conditional.WhenTrue).Concat(ReturnedValues(conditional.WhenFalse)),
             SwitchExpressionSyntax switchExpression => switchExpression.Arms.SelectMany(arm => ReturnedValues(arm.Expression)),
             _ => new[] { expression },
