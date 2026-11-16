@@ -1639,21 +1639,15 @@ public class Sample
 }");
 #endif
 
-    // BS2-UX-001: a comment in front of the argument belongs to it, wherever the argument sits in the call: on
-    // the line above (also above a "Left:" name), or after the comma or parenthesis that ends what came before.
+    // BS2-UX-001: a comment on the line above the argument belongs to it, wherever the argument sits in the call
+    // and whether or not it starts with a "Left:" name.
     [Theory]
     [InlineData(@"
             Right: value => Prelude.Right<Error, int>(value),
             // TFP002: the caller logs this failure.
             Left: left => Prelude.Left<Error, int>(left)")]
     [InlineData(@"
-            Right: value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
-            Left: left => Prelude.Left<Error, int>(left)")]
-    [InlineData(@"
             // TFP002: the caller logs this failure.
-            Left: left => Prelude.Left<Error, int>(left),
-            Right: value => Prelude.Right<Error, int>(value)")]
-    [InlineData(@" // TFP002: the caller logs this failure.
             Left: left => Prelude.Left<Error, int>(left),
             Right: value => Prelude.Right<Error, int>(value)")]
     [InlineData(@"
@@ -1661,24 +1655,18 @@ public class Sample
             // TFP002: the caller logs this failure.
             Left: (left => Prelude.Left<Error, int>(left))")]
 #if LANGUAGEEXT_V4
-    // v4's Match takes Right first, so a lambda passed by position for Left comes after a comma.
-    [InlineData(@"
-            value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
-            left => Prelude.Left<Error, int>(left)")]
+    // v4's Match takes Right first, so a lambda passed by position for Left is the second argument.
     [InlineData(@"
             value => Prelude.Right<Error, int>(value),
             // TFP002: the caller logs this failure.
             left => Prelude.Left<Error, int>(left)")]
 #else
-    [InlineData(@" // TFP002: the caller logs this failure.
-            left => Prelude.Left<Error, int>(left),
-            value => Prelude.Right<Error, int>(value)")]
     [InlineData(@"
             // TFP002: the caller logs this failure.
             left => Prelude.Left<Error, int>(left),
             value => Prelude.Right<Error, int>(value)")]
 #endif
-    public Task DoesNotReportWhenAcknowledgedInFrontOfTheArgument(string arguments) =>
+    public Task DoesNotReportWhenAcknowledgedOnTheLineAboveTheArgument(string arguments) =>
         VerifyNoDiagnosticAsync(Usings + @"
 public class Sample
 {
@@ -1686,20 +1674,40 @@ public class Sample
         => result.Match(" + arguments + @");
 }");
 
-    // A comment in front of another argument is about that argument.
+    // A comment above another argument is about that argument. A comment at the end of a line, after a comma or
+    // the opening parenthesis, is in front of nothing: read as "about the next argument" it would silence a
+    // handler the author never looked at (PR #15 review, owner call).
     [Theory]
     [InlineData(@"
             // TFP002: about the Right handler.
             Right: value => Prelude.Right<Error, int>(value),
             Left: left => [|Prelude.Left<Error, int>(left)|]")]
     [InlineData(@"
-            Left: left => [|Prelude.Left<Error, int>(left)|], // TFP002: about the Right handler.
+            Left: left => [|Prelude.Left<Error, int>(left)|], // TFP002: logged upstream.
             Right: value => Prelude.Right<Error, int>(value)")]
     [InlineData(@"
             Left: left => [|Prelude.Left<Error, int>(left)|],
             // TFP002: about the Right handler.
             Right: value => Prelude.Right<Error, int>(value)")]
-    public Task ReportsWhenTheCommentIsInFrontOfAnotherArgument(string arguments) =>
+    [InlineData(@"
+            Right: value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
+            Left: left => [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData(@" // TFP002: the caller logs this failure.
+            Left: left => [|Prelude.Left<Error, int>(left)|],
+            Right: value => Prelude.Right<Error, int>(value)")]
+    [InlineData(@"
+            Left: left => Prelude.Right<Error, int>(0), // TFP002: logged upstream.
+            Right: value => [|Prelude.Left<Error, int>(Error.New(""stale""))|]")]
+#if LANGUAGEEXT_V4
+    [InlineData(@"
+            value => Prelude.Right<Error, int>(value), // TFP002: the caller logs this failure.
+            left => [|Prelude.Left<Error, int>(left)|]")]
+#else
+    [InlineData(@" // TFP002: the caller logs this failure.
+            left => [|Prelude.Left<Error, int>(left)|],
+            value => Prelude.Right<Error, int>(value)")]
+#endif
+    public Task ReportsWhenTheCommentIsNotOnTheLineAboveTheArgument(string arguments) =>
         VerifyDiagnosticAsync(Usings + @"
 public class Sample
 {

@@ -166,13 +166,13 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             .Any(methodSymbol => methodSymbol is not null && IsLoggingMethod(methodSymbol));
 
     /// <summary>
-    /// True when a <c>// TFP002</c> comment belongs to the argument: inside the function, in front of the argument
-    /// (the line above it, also above a <c>Left:</c> name), or behind the comma or parenthesis that ends what came
-    /// before it. A comment behind the argument's own comma belongs to the next argument.
+    /// True when a <c>// TFP002</c> comment belongs to the argument: inside the function, or on the lines above the
+    /// argument (also above a <c>Left:</c> name). A comment at the end of a line, behind a comma or the opening
+    /// parenthesis, belongs to neither neighbor. Counting it for the argument after it would silence a handler
+    /// the comment's author wasn't looking at, and a way to suppress can be added later but not taken away.
     /// </summary>
     private static bool IsAcknowledged(AnonymousFunctionExpressionSyntax function, ArgumentSyntax argument) =>
-        argument.GetFirstToken().GetPreviousToken().TrailingTrivia
-            .Concat(argument.GetLeadingTrivia())
+        argument.GetLeadingTrivia()
             .Concat(function.DescendantTrivia())
             .Any(trivia => trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
                 && trivia.ToString().Contains("TFP002", StringComparison.Ordinal));
