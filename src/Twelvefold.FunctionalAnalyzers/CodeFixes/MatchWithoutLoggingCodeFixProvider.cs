@@ -440,7 +440,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             }
             else
             {
-                indentUnit = new string(' ', DocumentIndentStep(text));
+                indentUnit = new string(' ', DocumentIndentStep(root, text));
             }
 
             // The option lists the constructs whose brace goes on a new line, or says "all" or "none". Unset
@@ -467,9 +467,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         /// The step the document's own blocks are indented by: the most common increase in leading spaces from
         /// a line that ends with an opening brace to the line after it (the smaller one on a tie), or four when
         /// there is none. Other increases say nothing about the step: a continuation line is often indented
-        /// further, and a preprocessor line stands in column 0 whatever surrounds it.
+        /// further, and a preprocessor line stands in column 0 whatever surrounds it. The brace has to be a
+        /// brace token: a "{" at the end of a line inside a string literal (JSON in a raw string) opens no block.
         /// </summary>
-        private static int DocumentIndentStep(SourceText text)
+        private static int DocumentIndentStep(SyntaxNode root, SourceText text)
         {
             var steps = new Dictionary<int, int>();
             var previous = -1;
@@ -495,7 +496,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 }
 
                 previous = indent;
-                previousOpensBlock = content.TrimEnd().EndsWith("{", StringComparison.Ordinal);
+                var lastCharacter = line.Start + content.TrimEnd().Length - 1;
+                previousOpensBlock = content.TrimEnd().EndsWith("{", StringComparison.Ordinal)
+                    && root.FindToken(lastCharacter) is var token
+                    && token.IsKind(SyntaxKind.OpenBraceToken)
+                    && token.SpanStart == lastCharacter;
             }
 
             return steps.Count == 0 ? 4 : steps.OrderByDescending(step => step.Value).ThenBy(step => step.Key).First().Key;

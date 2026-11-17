@@ -2309,4 +2309,56 @@ public class Sample
                     },
                     Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // #18 review: a line inside a string literal that ends with "{" opens no block. JSON in a raw string, indented
+    // by two, outnumbers this file's own blocks, and the step came out as 2.
+    [Fact]
+    public Task CodeFixTakesTheIndentStepFromBlocksNotFromBracesInsideAString() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public const string Payload = """"""
+        {
+          ""order"": {
+            ""lines"": {
+              ""first"": {
+                ""id"": 1
+              }
+            }
+          }
+        }
+        """""";
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public const string Payload = """"""
+        {
+          ""order"": {
+            ""lines"": {
+              ""first"": {
+                ""id"": 1
+              }
+            }
+          }
+        }
+        """""";
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
