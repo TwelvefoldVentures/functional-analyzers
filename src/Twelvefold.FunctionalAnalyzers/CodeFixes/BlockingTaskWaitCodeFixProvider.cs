@@ -67,6 +67,15 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (blockingCall.Parent is LambdaExpressionSyntax { ExpressionBody: { } lambdaBody }
+            && lambdaBody == blockingCall
+            && taskExpression.Parent is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Wait" })
+        {
+            // "async () => task.Wait()" has no value and is a Func<Task>. "async () => await task" has one and is a
+            // Func<Task<T>>: another overload can bind, and a var gets another type.
+            return;
+        }
+
         if (StartsWithBinding(taskExpression))
         {
             return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
@@ -85,7 +94,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         // Not an async function that returns void. While it blocks, such a function finishes before its caller
         // goes on (List.ForEach(async x => … .Result …) sees every result); with an await it returns at the await,
         // and nothing can wait for the rest.
-        if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true, ReturnsVoid: false })
+        // Top-level statements have no async keyword to add: the program becomes async with its first await.
+        if (!IsDirectlyInTopLevelStatements(blockingCall)
+            && semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true, ReturnsVoid: false })
         {
             return;
         }
@@ -161,19 +172,38 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         var after = blockingCall.GetTrailingTrivia();
         var parenthesize = NeedsParentheses(blockingCall);
 
+        // Every new token gets its trivia spelled out. A token made with SyntaxFactory.Token(kind) carries elastic
+        // trivia, and a host's clean-up pass rewrites the white space around those with its own settings: the
+        // line ending behind "(await task)" and the indentation of the line after it.
+        var none = SyntaxFactory.TriviaList();
         ExpressionSyntax awaitExpression = SyntaxFactory.AwaitExpression(
-            SyntaxFactory.Token(SyntaxKind.AwaitKeyword).WithTrailingTrivia(SyntaxFactory.Space),
+            SyntaxFactory.Token(parenthesize ? none : blockingCall.GetLeadingTrivia(), SyntaxKind.AwaitKeyword, SyntaxFactory.TriviaList(SyntaxFactory.Space)),
             taskExpression.WithoutLeadingTrivia().WithTrailingTrivia(parenthesize ? kept : kept.AddRange(after)));
         if (parenthesize)
         {
-            awaitExpression = SyntaxFactory.ParenthesizedExpression(awaitExpression).WithTrailingTrivia(after);
+            awaitExpression = SyntaxFactory.ParenthesizedExpression(
+                SyntaxFactory.Token(blockingCall.GetLeadingTrivia(), SyntaxKind.OpenParenToken, none),
+                awaitExpression,
+                SyntaxFactory.Token(none, SyntaxKind.CloseParenToken, after));
         }
 
-        return awaitExpression.WithLeadingTrivia(blockingCall.GetLeadingTrivia());
+        return awaitExpression;
     }
 
+    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
+    /// doc comments, wherever they stand.</summary>
     private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia);
+        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
+
+    /// <summary>True when no lambda or local function stands between the call and the top-level statements.</summary>
+    private static bool IsDirectlyInTopLevelStatements(SyntaxNode blockingCall) =>
+        blockingCall.Ancestors().FirstOrDefault(ancestor => ancestor
+            is AnonymousFunctionExpressionSyntax
+            or LocalFunctionStatementSyntax
+            or MemberDeclarationSyntax) is GlobalStatementSyntax;
 
     /// <summary>
     /// Drops the white space at the end of the list when it follows a comment on the same line
@@ -227,7 +257,17 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         }
 
         var operation = semanticModel.GetOperation(function, cancellationToken);
-        while (operation is IAnonymousFunctionOperation or IDelegateCreationOperation or IConversionOperation or IParenthesizedOperation)
+        // Up to the argument the lambda ends up in: through the delegate it becomes, and through a conditional,
+        // a coalesce or a switch expression that picks it ("StartNew(fast ? async () => … : async () => …)").
+        while (operation
+            is IAnonymousFunctionOperation
+            or IDelegateCreationOperation
+            or IConversionOperation
+            or IParenthesizedOperation
+            or IConditionalOperation
+            or ICoalesceOperation
+            or ISwitchExpressionArmOperation
+            or ISwitchExpressionOperation)
         {
             operation = operation.Parent;
         }

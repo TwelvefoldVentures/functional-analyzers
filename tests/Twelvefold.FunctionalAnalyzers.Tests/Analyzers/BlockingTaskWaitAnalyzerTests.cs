@@ -2230,6 +2230,10 @@ public class Sample
     [InlineData("await Task.Factory.StartNew(async () => Load(1)[|.Result|].IfNone(0));")]
     [InlineData("await Task.CompletedTask.ContinueWith(async _ => { total += Load(2)[|.Result|].IfNone(0); });")]
     [InlineData("var started = new Task<Task>(async () => { total += Load(1)[|.Result|].IfNone(0); }); started.Start(); await started;")]
+    // #17 review: the lambda reaches the call through a conditional, a coalesce or a switch expression.
+    [InlineData("await Task.Factory.StartNew(total > 0 ? async () => { total += Load(1)[|.Result|].IfNone(0); } : async () => { total += 1; });")]
+    [InlineData("Func<Task> other = null; await Task.Factory.StartNew(other ?? (async () => { total += Load(1)[|.Result|].IfNone(0); }));")]
+    [InlineData("await Task.Factory.StartNew(total switch { 0 => (Func<Task>)(async () => { total += Load(1)[|.Result|].IfNone(0); }), _ => async () => { total += 1; } });")]
     public Task NoCodeFixInAsyncLambdaWhoseTaskTheCalleeDrops(string statement) =>
         VerifyNoFixAsync(LinqUsings + @"
 public class Sample
@@ -2719,4 +2723,117 @@ public class Sample
 
         Assert.Equal(Source("await task"), changed);
     }
+
+    private static string Crlf(string source) => source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+
+    // BS3-RS-004: applied the way a host applies it (with its clean-up pass), the fix changes the blocking call
+    // and nothing else. Parentheses made with default tokens let the host re-indent the continuation line and
+    // rewrite its line ending.
+    [Fact]
+    public Task AppliedFixLeavesTheContinuationLineAlone() =>
+        FixAllVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyAppliedFixAsync(
+            Crlf(Usings + @"
+public class Sample
+{
+	public async Task<bool> RunAsync(Task<Option<int>> input)
+	{
+		var found = input.Result
+			.IsSome;
+		return found;
+	}
+}"),
+            Crlf(Usings + @"
+public class Sample
+{
+	public async Task<bool> RunAsync(Task<Option<int>> input)
+	{
+		var found = (await input)
+			.IsSome;
+		return found;
+	}
+}"));
+
+    // BS3-RS-006: /** */ and /// are comments too (documentation-comment trivia when the parser reads doc
+    // comments), and stay behind the task like // and /* */.
+    [Fact]
+    public Task CodeFixKeepsDocStyleCommentBetweenTaskAndBlockingMember() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var first = input /** already started by the caller */ [|.Result|];
+        return first;
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var first = await input /** already started by the caller */;
+        return first;
+    }
+}");
+
+    // BS3-FX-011: "async () => task.Wait()" is a Func<Task>; "async () => await task" has a value and is a
+    // Func<Task<T>>, so another overload can bind or a var gets another type. A block body has no value either way.
+    [Theory]
+    [InlineData("Func<Task> work = async () => input[|.Wait()|];")]
+    [InlineData("var work = async () => input[|.Wait()|];")]
+    public Task NoCodeFixWhenWaitIsTheWholeBodyOfAnExpressionLambda(string statement) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public void Run(Task<Option<int>> input)
+    {
+        " + statement + @"
+    }
+}");
+
+    [Fact]
+    public Task CodeFixWhenWaitIsAStatementInABlockLambda() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public void Run(Task<Option<int>> input)
+    {
+        Func<Task> work = async () => { input[|.Wait()|]; };
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public void Run(Task<Option<int>> input)
+    {
+        Func<Task> work = async () => { await input; };
+    }
+}");
+
+    // BS3-UX-005: top-level statements have no async keyword to add. The program becomes async with its first
+    // await, so the fix is offered there without one already in the file.
+    [Fact]
+    public Task CodeFixInTopLevelStatementsWithoutAnAwait()
+    {
+        static string Source(string read) => "using System;\n" + Usings + @"Task<Option<int>> input = Task.FromResult(Option<int>.None);
+var result = " + read + @";
+Console.WriteLine(result);
+";
+
+        return AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyCodeFixAsync(
+            Source("input[|.Result|]"), Source("await input"), allowedCompilerDiagnostics: "CS8805");
+    }
+
+    // A synchronous lambda or local function in top-level statements is still a synchronous function.
+    [Theory]
+    [InlineData("Func<Option<int>> read = () => input[|.Result|];")]
+    [InlineData("Option<int> Read() => input[|.Result|];\nConsole.WriteLine(Read());")]
+    public Task NoCodeFixInSynchronousFunctionInsideTopLevelStatements(string statement) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyNoFixAsync(
+            "using System;\n" + Usings + @"Task<Option<int>> input = Task.FromResult(Option<int>.None);
+" + statement + "\n",
+            null,
+            "CS8805");
 }

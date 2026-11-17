@@ -181,7 +181,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     /// A <c>Log…</c> method of Microsoft.Extensions.Logging, or a method the logging source generator implements:
     /// one marked <c>[LoggerMessage]</c>, whatever it is called and wherever it is declared.
     /// </summary>
-    private static bool IsLoggingMethod(IMethodSymbol methodSymbol)
+    internal static bool IsLoggingMethod(IMethodSymbol methodSymbol)
     {
         // "logger.OrderFailed(e)" binds to the reduced form of an extension method; the attribute is on the declaration.
         var declared = methodSymbol.ReducedFrom ?? methodSymbol;

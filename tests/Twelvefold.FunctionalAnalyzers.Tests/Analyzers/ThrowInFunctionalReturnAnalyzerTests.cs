@@ -1240,4 +1240,81 @@ public static class Extra { }
 ",
             null,
             "CS8805");
+
+    // ---- Break-squad run 3, PR H: fix quality ----
+
+    private static string Crlf(string source) => source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+
+    // BS3-RS-004: applied the way a host applies it (with its clean-up pass), the fix changes the throw and
+    // nothing else. A return statement made with a default semicolon let the host write its own line ending
+    // and re-indent the statement that follows.
+    [Fact]
+    public Task AppliedFixLeavesNeighbouringLinesAlone() =>
+        FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyAppliedFixAsync(
+            Crlf(Usings + @"
+public class Sample
+{
+  public Either<Error, int> Run(int i)
+  {
+    if (i > 0)
+      throw new Exception(""a"");
+    return i;
+  }
+}"),
+            Crlf(Usings + @"
+public class Sample
+{
+  public Either<Error, int> Run(int i)
+  {
+    if (i > 0)
+      return Left<Error, int>(Error.New(new Exception(""a"")));
+    return i;
+  }
+}"));
+
+    // BS3-RS-006: a comment on its own line in front of the semicolon belongs to the semicolon and stays.
+    [Fact]
+    public Task CodeFixKeepsCommentBeforeTheSemicolon() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        [|throw new ArgumentOutOfRangeException(nameof(x))
+            // not retried: see the runbook
+            ;|]
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        return Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))))
+            // not retried: see the runbook
+            ;
+    }
+}");
+
+    // BS3-RS-006: /** */ is a comment too (documentation-comment trivia when the parser reads doc comments).
+    [Fact]
+    public Task CodeFixKeepsDocStyleCommentBetweenThrowAndException() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        [|throw /** documented failure F-17 */ new InvalidOperationException(""f"");|]
+    }
+}",
+            Usings + @"
+public class Sample
+{
+    public Either<Error, int> Run(int x)
+    {
+        return /** documented failure F-17 */ Left<Error, int>(Error.New(new InvalidOperationException(""f"")));
+    }
+}");
 }
