@@ -349,8 +349,9 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         private readonly string _indentUnit;
         private readonly (int IndentSize, int TabWidth)? _tabColumns;
 
-        private Layout(string newLine, string indentUnit, (int IndentSize, int TabWidth)? tabColumns, bool braceOnNewLine, bool usingsInsideNamespace, bool systemUsingsFirst)
+        private Layout(string newLine, string indentUnit, (int IndentSize, int TabWidth)? tabColumns, bool braceOnNewLine, bool usingsInsideNamespace, bool systemUsingsFirst, bool separateImportGroups)
         {
+            SeparateImportGroups = separateImportGroups;
             NewLine = newLine;
             _indentUnit = indentUnit;
             _tabColumns = tabColumns;
@@ -385,6 +386,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         /// <summary>False when <c>dotnet_sort_system_directives_first = false</c>.</summary>
         public bool SystemUsingsFirst { get; }
+
+        /// <summary>True when <c>dotnet_separate_import_directive_groups = true</c>: a blank line between usings
+        /// whose first name part differs.</summary>
+        public bool SeparateImportGroups { get; }
 
         /// <summary>False when the lambda's opening brace stays on the line of the <c>=></c>.</summary>
         public bool BraceOnNewLine { get; }
@@ -458,7 +463,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 tabColumns,
                 braceOnNewLine,
                 usingsInsideNamespace: Is(placement, "inside_namespace"),
-                systemUsingsFirst: !Is(Value("dotnet_sort_system_directives_first"), "false"));
+                systemUsingsFirst: !Is(Value("dotnet_sort_system_directives_first"), "false"),
+                separateImportGroups: Is(Value("dotnet_separate_import_directive_groups"), "true"));
         }
 
         private static bool Is(string? value, string expected) => string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
@@ -578,6 +584,13 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             // "extern alias" comes before every using, and whatever stands above it (a file header) stays there.
             // The using goes right behind the last one, with a blank line after it.
             var next = unit.Externs.Last().GetLastToken().GetNextToken(includeZeroWidth: true);
+            if (OpenConditionals(ConditionalDirectives(unit), next.FullSpan.Start) != 0)
+            {
+                // "#if X / extern alias Self; / #endif": behind the alias is inside the group, where the using
+                // would be missing in the other configuration. No using, and the compile check drops the logger.
+                return unit;
+            }
+
             var nextLeading = next.LeadingTrivia;
             if (nextLeading.Count == 0 || !nextLeading[0].IsKind(SyntaxKind.EndOfLineTrivia))
             {
@@ -593,6 +606,13 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // at the top of the file stay above the using.
         var firstToken = unit.GetFirstToken(includeZeroWidth: true);
         var leading = firstToken.LeadingTrivia;
+        if (leading.Any(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia) && ExternAlias.IsMatch(trivia.ToString())))
+        {
+            // An extern alias in a group that is switched off right now: a using above it is CS0439 in the
+            // configuration that has it. No using, and the compile check drops the logger.
+            return unit;
+        }
+
         var headerEnd = 0;
         for (var i = 0; i < leading.Count && (IsDefine(leading[i]) || !IsDocCommentOrDirective(leading[i])); i++)
         {
@@ -617,6 +637,15 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
 
+    private static readonly System.Text.RegularExpressions.Regex ExternAlias =
+        new(@"\bextern\s+alias\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static List<DirectiveTriviaSyntax> ConditionalDirectives(CompilationUnitSyntax unit) =>
+        unit.DescendantTrivia()
+            .Where(trivia => trivia.IsDirective)
+            .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
+            .ToList();
+
     private static bool IsDefine(SyntaxTrivia trivia) =>
         trivia.IsKind(SyntaxKind.DefineDirectiveTrivia) || trivia.IsKind(SyntaxKind.UndefDirectiveTrivia);
 
@@ -632,10 +661,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         UsingDirectiveSyntax directive,
         Layout layout)
     {
-        var conditionals = unit.DescendantTrivia()
-            .Where(trivia => trivia.IsDirective)
-            .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
-            .ToList();
+        var conditionals = ConditionalDirectives(unit);
 
         int Order(string left, string right)
         {
@@ -655,11 +681,19 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             && plain.Zip(plain.Skip(1), (first, second) => Order(first.Name!.ToString(), second.Name!.ToString()) <= 0).All(inOrder => inOrder);
         if (sorted)
         {
+            // With dotnet_separate_import_directive_groups, a blank line stands between usings whose first name
+            // part differs. The new using gets one on each side where its neighbour belongs to another group.
+            var endOfLine = SyntaxFactory.EndOfLine(layout.NewLine);
+            SyntaxTriviaList BlankLine(UsingDirectiveSyntax? neighbour) =>
+                layout.SeparateImportGroups && neighbour is not null && FirstPart(neighbour.Name!.ToString()) != FirstPart(LoggingNamespace)
+                    ? SyntaxFactory.TriviaList(endOfLine)
+                    : SyntaxFactory.TriviaList();
+
             var next = plain.FirstOrDefault(candidate => Order(LoggingNamespace, candidate.Name!.ToString()) < 0);
             if (next is null)
             {
                 var last = plain[plain.Count - 1];
-                return usings.Insert(usings.IndexOf(last) + 1, directive.WithLeadingTrivia(Indentation(last)));
+                return usings.Insert(usings.IndexOf(last) + 1, directive.WithLeadingTrivia(BlankLine(last).AddRange(Indentation(last))));
             }
 
             var index = usings.IndexOf(next);
@@ -667,7 +701,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             {
                 // In front of the first using: what stands above the usings (a file header) stays on top.
                 return usings
-                    .Replace(next, next.WithLeadingTrivia(Indentation(next)))
+                    .Replace(next, next.WithLeadingTrivia(BlankLine(next).AddRange(Indentation(next))))
                     .Insert(0, directive.WithLeadingTrivia(next.GetLeadingTrivia()));
             }
 
@@ -676,7 +710,17 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             // then goes to the end, as for unsorted usings.
             if (OpenConditionals(conditionals, next.FullSpan.Start) == 0)
             {
-                return usings.Insert(index, directive.WithLeadingTrivia(Indentation(next)));
+                if (!layout.SeparateImportGroups)
+                {
+                    return usings.Insert(index, directive.WithLeadingTrivia(Indentation(next)));
+                }
+
+                // The blank lines that stood in front of the next using are replaced by what the groups ask for.
+                var previous = plain.LastOrDefault(candidate => candidate.SpanStart < next.SpanStart);
+                var withoutBlankLines = next.GetLeadingTrivia().SkipWhile(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+                return usings
+                    .Replace(next, next.WithLeadingTrivia(BlankLine(next).AddRange(withoutBlankLines)))
+                    .Insert(index, directive.WithLeadingTrivia(BlankLine(previous).AddRange(Indentation(next))));
             }
         }
 
@@ -699,6 +743,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             EndIfDirectiveTriviaSyntax => -1,
             _ => 0,
         });
+
+    private static string FirstPart(string name) => name.Split('.')[0];
 
     private static bool IsSystem(string name) =>
         name == "System" || name.StartsWith("System.", StringComparison.Ordinal);

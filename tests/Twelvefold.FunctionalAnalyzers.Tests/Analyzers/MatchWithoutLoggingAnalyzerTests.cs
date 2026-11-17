@@ -2361,4 +2361,50 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // #18 review round 2: an extern alias inside an #if group. Behind it, the using would sit inside the group
+    // and be missing in the other configuration; with the group switched off, the using would stand in front of
+    // an extern alias there (CS0439). There is no place that is right in every configuration, so no fix.
+    [Theory]
+    [InlineData("#define LEGACY\n#if LEGACY\nextern alias Self;\n#endif\n\n")]
+    [InlineData("#if LEGACY\nextern alias Self;\n#endif\n\n")]
+    public Task NoCodeFixWhenTheUsingWouldMeetAConditionalExternAlias(string top) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoFixAsync(
+            top + NoUsingsMembers,
+            null,
+            "CS0430");
+
+    // #18 review round 2: with dotnet_separate_import_directive_groups = true, usings whose first name part
+    // differs are separated by a blank line, and the new using has to keep that layout.
+    private static Task VerifyUsingGroupsAsync(string usings, string fixedUsings, string zetaNamespace = "Zeta") =>
+        VerifyCodeFixWithConfigAsync(
+            usings + SortedUsingsMembers.Replace("namespace Zeta", "namespace " + zetaNamespace, StringComparison.Ordinal),
+            fixedUsings + SortedUsingsMembersFixed.Replace("namespace Zeta", "namespace " + zetaNamespace, StringComparison.Ordinal),
+            ("dotnet_separate_import_directive_groups", "true"));
+
+    [Fact]
+    public Task CodeFixAddsUsingAsItsOwnGroupBetweenGroups() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Zeta;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\n\nusing Zeta;\n");
+
+    [Fact]
+    public Task CodeFixAddsUsingToTheGroupItBelongsTo() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Zeta;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\nusing Microsoft.Zeta;\n",
+            "Microsoft.Zeta");
+
+    [Fact]
+    public Task CodeFixAddsUsingAsItsOwnGroupAtTheEnd() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\n");
+
+    // Without the option, a blank line between usings is left where it is and the new one follows the one before it.
+    [Fact]
+    public Task CodeFixAddsUsingBehindThePreviousOneWhenGroupsAreNotAsked() =>
+        VerifyCodeFixAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Zeta;\n" + SortedUsingsMembers,
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\n\nusing Zeta;\n" + SortedUsingsMembersFixed);
 }
