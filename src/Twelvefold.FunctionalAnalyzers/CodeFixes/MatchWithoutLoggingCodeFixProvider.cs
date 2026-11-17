@@ -579,18 +579,27 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 outerNamespace.ReplaceNode(first, separated).WithUsings(SyntaxFactory.SingletonList(directive.WithLeadingTrivia(usingLeading))));
         }
 
+        // No usings anywhere, so the using goes to the top of the file: behind what has to stand above every using
+        // (extern alias, #define, #undef) and in front of everything else. An #if group up there can hold either
+        // kind for another configuration, as an alias or #define that is on now or as text that is switched off,
+        // and no single place is then right in all of them (CS0439, CS1032, or a using that is missing). With
+        // any conditional directive above the first declaration, there is no using, and the compile check drops
+        // the logger.
+        var firstDeclaration = unit.Externs.Count > 0
+            ? unit.Externs.Last().GetLastToken().GetNextToken(includeZeroWidth: true)
+            : unit.GetFirstToken(includeZeroWidth: true);
+        if (unit.DescendantTrivia()
+            .TakeWhile(trivia => trivia.SpanStart < firstDeclaration.SpanStart)
+            .Any(trivia => trivia.GetStructure() is ConditionalDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax))
+        {
+            return unit;
+        }
+
         if (unit.Externs.Count > 0)
         {
             // "extern alias" comes before every using, and whatever stands above it (a file header) stays there.
             // The using goes right behind the last one, with a blank line after it.
-            var next = unit.Externs.Last().GetLastToken().GetNextToken(includeZeroWidth: true);
-            if (OpenConditionals(ConditionalDirectives(unit), next.FullSpan.Start) != 0)
-            {
-                // "#if X / extern alias Self; / #endif": behind the alias is inside the group, where the using
-                // would be missing in the other configuration. No using, and the compile check drops the logger.
-                return unit;
-            }
-
+            var next = firstDeclaration;
             var nextLeading = next.LeadingTrivia;
             if (nextLeading.Count == 0 || !nextLeading[0].IsKind(SyntaxKind.EndOfLineTrivia))
             {
@@ -604,18 +613,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // directive (#if, #nullable) belongs to what follows, so the header ends before the first of those.
         // #define and #undef are the exception: they have to come before any other code (CS1032), so the ones
         // at the top of the file stay above the using.
-        var firstToken = unit.GetFirstToken(includeZeroWidth: true);
+        var firstToken = firstDeclaration;
         var leading = firstToken.LeadingTrivia;
-        if (leading.Any(trivia =>
-            (trivia.IsKind(SyntaxKind.DisabledTextTrivia) && ExternAlias.IsMatch(trivia.ToString()))
-            || (IsDefine(trivia) && trivia.GetStructure() is DirectiveTriviaSyntax { IsActive: false })))
-        {
-            // An extern alias or a #define in a group that is switched off right now: a using above it is CS0439
-            // or CS1032 in the configuration that has it. (The alias is disabled text there; the #define is
-            // still a directive, marked inactive.) No using, and the compile check drops the logger.
-            return unit;
-        }
-
         var headerEnd = 0;
         for (var i = 0; i < leading.Count && (IsDefine(leading[i]) || !IsDocCommentOrDirective(leading[i])); i++)
         {
@@ -639,9 +638,6 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         unit = unit.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(rest));
         return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
-
-    private static readonly System.Text.RegularExpressions.Regex ExternAlias =
-        new(@"\bextern\s+alias\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static List<DirectiveTriviaSyntax> ConditionalDirectives(CompilationUnitSyntax unit) =>
         unit.DescendantTrivia()
