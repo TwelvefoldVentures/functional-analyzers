@@ -1957,4 +1957,70 @@ public class Sample
             Left: left => fallback ?? [|Prelude.Left<Error, int>(left)|],
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // ---- Break-squad run 3, PR G ----
+
+    // BS3-RS-003 (owner call D10): a directive directly behind an expression lambda. An inactive block there
+    // continues the lambda's expression; once the lambda is a block, the member access has nothing to apply to.
+    [Theory]
+    [InlineData("#if TAGGED\n                .MapLeft(l => l)\n#endif")]
+    [InlineData("#pragma warning disable CS0168")]
+    public Task NoCodeFixWhenADirectiveFollowsAnExpressionLambda(string directive) =>
+        VerifyNoFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {
+        return result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|]
+" + directive + @"
+            ,
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // A block lambda isn't rebuilt: the fix adds one line inside it, so what follows the lambda doesn't matter.
+    [Fact]
+    public Task CodeFixWhenADirectiveFollowsABlockLambda() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {
+        return result.Match(
+            Left: e =>
+            {
+                return [|Prelude.Left<Error, int>(e)|];
+            }
+#pragma warning disable CS0168
+            ,
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {
+        return result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            }
+#pragma warning disable CS0168
+            ,
+            Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // BS3-RS-002: indent_size is the user's text. A value no project uses must not become a string of that
+    // length (int.MaxValue threw OutOfMemoryException in the provider); the document's own step is used instead.
+    [Theory]
+    [InlineData("2147483647")]
+    [InlineData("65")]
+    public Task CodeFixIgnoresAnIndentSizeNoProjectUses(string indentSize) =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + TwoSpaceSource,
+            Usings + TwoSpaceFixed(@"
+      {
+        _log.LogWarning(""Returning Left: {Left}"", e);
+        return Prelude.Left<Error, int>(e);
+      }"),
+            ("indent_size", indentSize));
 }

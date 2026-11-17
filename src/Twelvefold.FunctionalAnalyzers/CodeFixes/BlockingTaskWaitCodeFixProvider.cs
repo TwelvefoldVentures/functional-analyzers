@@ -21,13 +21,17 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <list type="bullet">
 /// <item>an async function that returns <c>void</c> (an async lambda passed as an <c>Action</c>, an
 /// <c>async void</c> method): while it blocks, it finishes before its caller goes on; with an await it returns
-/// at the await and nothing can wait for the rest;</item>
+/// at the await and nothing can wait for the rest. The same for an async lambda passed to a call that hands
+/// back a <c>Task&lt;Task&gt;</c> (<c>Task.Factory.StartNew</c>, <c>ContinueWith</c>), which drops the lambda's
+/// own task;</item>
 /// <item>a catch in the same function that looks at <c>AggregateException</c> (which <c>.Result</c> and
 /// <c>.Wait()</c> throw and <c>await</c> doesn't);</item>
-/// <item>a member that takes or releases a lock that belongs to the thread that took it, or that uses a
-/// <c>[ThreadStatic]</c> field or <c>ThreadLocal&lt;T&gt;.Value</c> (the code after an await can run on another
-/// thread);</item>
-/// <item>a blocking call with a preprocessor directive inside it (see <see cref="Directives"/>).</item>
+/// <item>a member that takes, releases or asks about a lock that belongs to the thread that took it, that opens
+/// a scope bound to its thread (a <c>TransactionScope</c> that doesn't flow, <c>ExecutionContext.SuppressFlow</c>),
+/// or that uses per-thread state (a <c>[ThreadStatic]</c> field, <c>ThreadLocal&lt;T&gt;.Value</c>, a
+/// <c>Thread</c> data slot): the code after an await can run on another thread;</item>
+/// <item>a blocking call with a preprocessor directive inside it or directly behind it, and a member with
+/// conditional compilation anywhere in it (see <see cref="Directives"/>).</item>
 /// </list>
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BlockingTaskWaitCodeFixProvider))]
@@ -64,9 +68,14 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return; // holder?.Task.Result: "await .Task" doesn't parse, and awaiting the whole access changes null handling
         }
 
-        if (Directives.Inside(blockingCall))
+        if (Directives.Inside(blockingCall) || Directives.After(blockingCall))
         {
             return; // "task #if X .WaitAsync(…) #endif .Result": the edit would drop or split another configuration's code
+        }
+
+        if (Directives.ConditionalInMemberAround(blockingCall))
+        {
+            return; // a catch or a lock in an inactive #if branch is invisible to the checks below
         }
 
         // Not an async function that returns void. While it blocks, such a function finishes before its caller
@@ -75,6 +84,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         if (semanticModel.GetEnclosingSymbol(blockingCall.SpanStart, context.CancellationToken) is not IMethodSymbol { IsAsync: true, ReturnsVoid: false })
         {
             return;
+        }
+
+        if (CalleeDropsTheTask(blockingCall, semanticModel, context.CancellationToken))
+        {
+            return; // await Task.Factory.StartNew(async () => … .Result …) waits for the outer task only
         }
 
         if (UsesReferences(FunctionNodes(blockingCall), semanticModel, context.CancellationToken))
@@ -189,9 +203,53 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         };
 
     /// <summary>
+    /// True when the blocking call sits in an async lambda or anonymous method that is passed to a call whose
+    /// result is a <c>Task&lt;Task&gt;</c> or <c>Task&lt;Task&lt;T&gt;&gt;</c>: <c>Task.Factory.StartNew(async …)</c>,
+    /// <c>task.ContinueWith(async …)</c>, <c>new Task&lt;Task&gt;(async …)</c>. The callee can't await the lambda's
+    /// task; it wraps it. Awaiting the outer task waits until the lambda returns, which while it blocks is when
+    /// it has finished, and with an await is at that await. <c>.Unwrap()</c> on the call hands the inner task on,
+    /// so the fix stays there. A lambda whose task goes anywhere else (<c>items.Select(async …)</c>) isn't
+    /// judged: it looks the same whether the tasks are awaited later or not.
+    /// </summary>
+    private static bool CalleeDropsTheTask(SyntaxNode blockingCall, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        var function = blockingCall.Ancestors().FirstOrDefault(ancestor => ancestor
+            is AnonymousFunctionExpressionSyntax
+            or LocalFunctionStatementSyntax
+            or MemberDeclarationSyntax);
+        if (function is not AnonymousFunctionExpressionSyntax)
+        {
+            return false;
+        }
+
+        var operation = semanticModel.GetOperation(function, cancellationToken);
+        while (operation is IAnonymousFunctionOperation or IDelegateCreationOperation or IConversionOperation or IParenthesizedOperation)
+        {
+            operation = operation.Parent;
+        }
+
+        if (operation is not IArgumentOperation { Parent: (IInvocationOperation or IObjectCreationOperation) and var call }
+            || call.Type is not INamedTypeSymbol { TypeArguments.Length: 1 } outer
+            || !IsTask(outer)
+            || !IsTask(outer.TypeArguments[0]))
+        {
+            return false;
+        }
+
+        return call.Syntax.Parent is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Unwrap" } unwrap
+            || unwrap.Expression != call.Syntax;
+    }
+
+    /// <summary>Task, Task&lt;T&gt;, ValueTask or ValueTask&lt;T&gt;.</summary>
+    private static bool IsTask(ITypeSymbol type) =>
+        type is INamedTypeSymbol { Name: "Task" or "ValueTask" } named
+        && named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+
+    /// <summary>
     /// True when the function (see <see cref="FunctionNodes"/>) holds anything by reference: a ref struct (Span and
-    /// the like, including a foreach enumerator the compiler creates), a <c>ref</c> or <c>ref readonly</c> local,
-    /// a ref conditional, or a call, property or indexer that returns by ref.
+    /// the like, including a foreach enumerator the compiler creates), a local of a type parameter that
+    /// <c>allows ref struct</c>, a <c>ref</c> or <c>ref readonly</c> local, a ref conditional, an element of an
+    /// inline array (the compiler reads it through a reference), or a call, property or indexer that returns by ref.
     /// None of these can be kept across an await (CS4007, CS9217, CS8178), and the compiler only reports that
     /// while emitting, which <see cref="CompileCheck"/> can't see. Rather than work out what is live across the
     /// new await, the fix stays out of any function that uses one.
@@ -218,9 +276,15 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             }
 
             var typeInfo = semanticModel.GetTypeInfo(expression, cancellationToken);
-            if (typeInfo.Type?.IsRefLikeType == true || typeInfo.ConvertedType?.IsRefLikeType == true)
+            if (MayBeRefStruct(typeInfo.Type) || MayBeRefStruct(typeInfo.ConvertedType))
             {
                 return true;
+            }
+
+            if (expression is ElementAccessExpressionSyntax elementAccess
+                && IsInlineArray(semanticModel.GetTypeInfo(elementAccess.Expression, cancellationToken).Type))
+            {
+                return true; // "counters[1] += await …" is CS8178: the element is a reference into the struct
             }
 
             return semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol switch
@@ -230,6 +294,13 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 _ => false,
             };
         });
+
+    private static bool MayBeRefStruct(ITypeSymbol? type) =>
+        type is { IsRefLikeType: true } or ITypeParameterSymbol { AllowsRefLikeType: true };
+
+    private static bool IsInlineArray(ITypeSymbol? type) =>
+        type?.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InlineArrayAttribute") == true;
 
     /// <summary>
     /// The nodes of the function around <paramref name="node"/>. Top-level statements count as one function, the
@@ -275,26 +346,41 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// True when the member takes or releases a lock that belongs to a thread: Monitor, Mutex (WaitOne, also
-    /// through a WaitHandle, WaitAll or WaitAny, a Mutex created already owned, ReleaseMutex), ReaderWriterLock,
-    /// ReaderWriterLockSlim, SpinLock and System.Threading.Lock. A release counts on its own: the lock may have
+    /// True when the member takes, releases or asks about a lock that belongs to a thread: a <c>lock</c> statement,
+    /// Monitor, Mutex (WaitOne, also through a WaitHandle, WaitAll or WaitAny, a Mutex created already owned,
+    /// ReleaseMutex), ReaderWriterLock, ReaderWriterLockSlim, SpinLock and System.Threading.Lock. A release counts
+    /// on its own, and so does a question ("Monitor.IsEntered(gate)", "rwLock.IsWriteLockHeld"): the lock may have
     /// been taken by a caller or by a method this one calls, and it is held across the blocking call either way.
-    /// A lock method used as a method group counts too ("Action enter = rwLock.EnterWriteLock;"). The compiler
-    /// only rejects await inside a <c>lock</c> statement; the hand-written forms compile and then fail at run time.
+    /// A lock method used as a method group counts too ("Action enter = rwLock.EnterWriteLock;").
+    /// <para>
+    /// The compiler rejects an await written inside a <c>lock</c> body, but not one in a local function or lambda
+    /// that runs under the lock, and none of the hand-written forms: those compile and then fail or hang at run time.
+    /// </para>
+    /// <para>
+    /// Two scopes are bound to their thread the same way and count here too: a <c>TransactionScope</c> created
+    /// without <c>TransactionScopeAsyncFlowOption.Enabled</c>, and <c>ExecutionContext.SuppressFlow()</c>. Both
+    /// throw InvalidOperationException when disposed on another thread.
+    /// </para>
     /// </summary>
     private static bool UsesThreadAffineLock(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         memberNodes.Any(node => node switch
         {
+            LockStatementSyntax => true,
             InvocationExpressionSyntax =>
                 semanticModel.GetOperation(node, cancellationToken) is IInvocationOperation call
                 && IsLockMethod(call.TargetMethod, call.Instance?.Type, call.Arguments),
             BaseObjectCreationExpressionSyntax =>
                 semanticModel.GetOperation(node, cancellationToken) is IObjectCreationOperation { Constructor: { } constructor, Arguments: var arguments }
-                && IsMutex(constructor.ContainingType)
-                && OwnsMutexFromTheStart(arguments),
+                && (IsMutex(constructor.ContainingType)
+                    ? OwnsMutexFromTheStart(arguments)
+                    : IsTransactionScopeBoundToItsThread(constructor.ContainingType, arguments)),
             MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or SimpleNameSyntax =>
-                semanticModel.GetOperation(node, cancellationToken) is IMethodReferenceOperation reference
-                && IsLockMethod(reference.Method, reference.Instance?.Type, arguments: default),
+                semanticModel.GetOperation(node, cancellationToken) switch
+                {
+                    IMethodReferenceOperation reference => IsLockMethod(reference.Method, reference.Instance?.Type, arguments: default),
+                    IPropertyReferenceOperation reference => AsksWhetherLockIsHeld(reference.Property),
+                    _ => false,
+                },
             _ => false,
         });
 
@@ -307,8 +393,8 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             case "System.Threading.Monitor":
                 // Wait, Pulse and PulseAll don't take the lock, but they throw SynchronizationLockException
                 // unless this thread holds it, so a member that calls one holds the lock as surely as one that
-                // calls Exit.
-                return name is "Enter" or "TryEnter" or "Exit" or "Wait" or "Pulse" or "PulseAll";
+                // calls Exit. IsEntered asks about this thread: after an await the answer is about another one.
+                return name is "Enter" or "TryEnter" or "Exit" or "Wait" or "Pulse" or "PulseAll" or "IsEntered";
             case "System.Threading.SpinLock":
                 return name is "Enter" or "TryEnter" or "Exit";
             case "System.Threading.Lock":
@@ -332,10 +418,37 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
                 return name == "ReleaseMutex";
             case "System.Threading.MutexAcl":
                 return name == "Create" && (arguments.IsDefault || OwnsMutexFromTheStart(arguments));
+            case "System.Threading.ExecutionContext":
+                // The AsyncFlowControl it returns must be undone on the thread that suppressed the flow.
+                return name == "SuppressFlow";
             default:
                 return false;
         }
     }
+
+    /// <summary>The properties that say whether the current thread holds a lock.</summary>
+    private static bool AsksWhetherLockIsHeld(IPropertySymbol property) =>
+        property.ContainingType?.ToDisplayString() switch
+        {
+            "System.Threading.ReaderWriterLockSlim" => property.Name is "IsReadLockHeld" or "IsWriteLockHeld" or "IsUpgradeableReadLockHeld",
+            "System.Threading.ReaderWriterLock" => property.Name is "IsReaderLockHeld" or "IsWriterLockHeld",
+            "System.Threading.Lock" or "System.Threading.SpinLock" => property.Name == "IsHeldByCurrentThread",
+            _ => false,
+        };
+
+    /// <summary>
+    /// True for a <c>TransactionScope</c> created without <c>TransactionScopeAsyncFlowOption.Enabled</c>: every
+    /// constructor without that parameter, and one that gets anything but the constant <c>Enabled</c>. Such a
+    /// scope must be disposed on the thread that created it.
+    /// </summary>
+    private static bool IsTransactionScopeBoundToItsThread(INamedTypeSymbol type, ImmutableArray<IArgumentOperation> arguments) =>
+        type.ToDisplayString() == "System.Transactions.TransactionScope"
+        && !arguments.Any(argument =>
+            argument.Parameter?.Type.ToDisplayString() == "System.Transactions.TransactionScopeAsyncFlowOption"
+            && argument.Value.ConstantValue is { HasValue: true, Value: TransactionScopeAsyncFlowOptionEnabled });
+
+    /// <summary>The value of <c>TransactionScopeAsyncFlowOption.Enabled</c>.</summary>
+    private const int TransactionScopeAsyncFlowOptionEnabled = 1;
 
     /// <summary>
     /// True for <c>new Mutex(true)</c>, <c>new Mutex(true, name, out created)</c> and <c>MutexAcl.Create(true, …)</c>:
@@ -367,7 +480,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         type?.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString() == fullName;
 
     /// <summary>
-    /// True when the member reads or writes a <c>[ThreadStatic]</c> field or <c>ThreadLocal&lt;T&gt;.Value</c>.
+    /// True when the member reads or writes per-thread state: a <c>[ThreadStatic]</c> field, an auto-property
+    /// whose backing field is one (<c>[field: ThreadStatic]</c>), <c>ThreadLocal&lt;T&gt;.Value</c>, or a
+    /// <c>Thread</c> data slot (<c>Thread.SetData</c>, <c>Thread.GetData</c>).
     /// Each thread has its own copy, so code that pairs a write before the blocking call with one after it
     /// ("_depth++; … ; _depth--;") would touch two different copies once the rest runs on another thread.
     /// <c>AsyncLocal&lt;T&gt;</c> follows the async flow and isn't affected.
@@ -375,10 +490,20 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     private static bool UsesThreadLocalState(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         memberNodes.OfType<SimpleNameSyntax>().Any(name => semanticModel.GetSymbolInfo(name, cancellationToken).Symbol switch
         {
-            IFieldSymbol field => field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == "System.ThreadStaticAttribute"),
-            IPropertySymbol { Name: "Value" } property => property.ContainingType?.OriginalDefinition.ToDisplayString() == "System.Threading.ThreadLocal<T>",
+            IFieldSymbol field => IsThreadStatic(field),
+            IPropertySymbol { Name: "Value" } property when property.ContainingType?.OriginalDefinition.ToDisplayString() == "System.Threading.ThreadLocal<T>" => true,
+            IPropertySymbol property => HasThreadStaticBackingField(property.OriginalDefinition),
+            IMethodSymbol { Name: "SetData" or "GetData" } method => method.ContainingType?.ToDisplayString() == "System.Threading.Thread",
             _ => false,
         });
+
+    private static bool IsThreadStatic(IFieldSymbol field) =>
+        field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == "System.ThreadStaticAttribute");
+
+    /// <summary>The compiler-made field behind an auto-property takes the attributes written with <c>field:</c>.</summary>
+    private static bool HasThreadStaticBackingField(IPropertySymbol property) =>
+        property.ContainingType?.GetMembers().OfType<IFieldSymbol>().Any(field =>
+            SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property) && IsThreadStatic(field)) == true;
 
     /// <summary>
     /// True when the call sits in the <c>try</c> block of a try statement, in the same function, with a catch

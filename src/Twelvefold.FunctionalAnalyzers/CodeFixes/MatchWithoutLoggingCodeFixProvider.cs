@@ -65,9 +65,12 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
         }
 
-        if (function.Body is ExpressionSyntax && Directives.Inside(function))
+        if (function.Body is ExpressionSyntax && (Directives.Inside(function) || Directives.After(function)))
         {
-            return; // the lambda is rebuilt as a block, and an #if, #pragma, #nullable or #line in it can't be moved safely
+            // The lambda is rebuilt as a block, and an #if, #pragma, #nullable or #line in it can't be moved safely.
+            // Directly behind it, an inactive block can continue the expression ("e => Left(e) #if X .MapLeft(…) #endif"),
+            // which a block can't take.
+            return;
         }
 
         // Try each logger in scope, nearest first, and offer the first one whose edit compiles. What a lambda can
@@ -329,6 +332,12 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         public bool UsingsInsideNamespace { get; }
 
         /// <param name="position">A position on the line the edit starts on, for the tabs-or-spaces fallback.</param>
+        /// <summary>
+        /// The largest <c>indent_size</c> that is taken as written. The value is the user's text and becomes a
+        /// string of that many spaces, so it needs a bound; anything above it is treated as not set.
+        /// </summary>
+        private const int MaxIndentSize = 64;
+
         public static Layout Read(Document document, SyntaxNode root, int position)
         {
             var options = document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GetOptions(root.SyntaxTree);
@@ -349,7 +358,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             {
                 indentUnit = "\t";
             }
-            else if (int.TryParse(Value("indent_size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size > 0)
+            else if (int.TryParse(Value("indent_size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size is > 0 and <= MaxIndentSize)
             {
                 indentUnit = new string(' ', size);
             }
