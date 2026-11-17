@@ -864,9 +864,6 @@ public class Sample
     {
         if (x < 0)
         {
-#if AUDIT
-            Count++;
-#endif
 #pragma warning disable CS0168
             [|throw new ArgumentOutOfRangeException(nameof(x));|]
 #pragma warning restore CS0168
@@ -884,9 +881,6 @@ public class Sample
     {
         if (x < 0)
         {
-#if AUDIT
-            Count++;
-#endif
 #pragma warning disable CS0168
             return Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))));
 #pragma warning restore CS0168
@@ -1072,4 +1066,178 @@ public class Tests
             Right: u => u);
     }
 }");
+
+    // ---- Break-squad run 3, PR G ----
+
+    // BS3-RS-001 (owner call D10): the catch test reads the code of the configuration the fix runs in. A catch
+    // inside an inactive #if branch isn't code there, so a member with a conditional directive can't be judged.
+    [Fact]
+    public Task NoCodeFixWhenACatchSitsInAnInactiveBranch() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public static int Compensations;
+
+    public Either<Error, int> Reserve(int quantity)
+    {
+        try
+        {
+            if (quantity > 10)
+            {
+                [|throw new InvalidOperationException(""over the limit"");|]
+            }
+
+            return quantity;
+        }
+#if COMPENSATE
+        catch (InvalidOperationException)
+        {
+            Compensations++;
+            return 10;
+        }
+#endif
+        finally
+        {
+            Compensations += 0;
+        }
+    }
+}");
+
+    // The accepted cost: a conditional directive anywhere in the member turns the fix off, also one that has
+    // nothing to do with the throw, and one in a local function.
+    [Theory]
+    [InlineData("#if AUDIT\n        Count++;\n#endif")]
+    [InlineData("#if DEBUG\n        Count++;\n#else\n        Count--;\n#endif")]
+    [InlineData("void Audit()\n        {\n#if AUDIT\n            Count++;\n#endif\n        }\n\n        Audit();")]
+    public Task NoCodeFixInMemberWithAConditionalDirective(string code) =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public static int Count;
+
+    public Either<Error, int> Run(int x)
+    {
+        " + code + @"
+        if (x < 0)
+        {
+            [|throw new ArgumentOutOfRangeException(nameof(x));|]
+        }
+
+        return x;
+    }
+}");
+
+    // Other members aren't read, so their directives don't count, and neither does one in front of this member.
+    [Fact]
+    public Task CodeFixNextToMembersWithConditionalDirectives() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    public static int Count;
+
+    public void Audit()
+    {
+#if AUDIT
+        Count++;
+#endif
+    }
+
+#if AUDIT
+    public void Extra() { }
+#endif
+
+    public Either<Error, int> Run(int x)
+    {
+        [|throw new ArgumentOutOfRangeException(nameof(x));|]
+    }
+
+#if AUDIT
+    public void More() { }
+#endif
+}",
+            Usings + @"
+public class Sample
+{
+    public static int Count;
+
+    public void Audit()
+    {
+#if AUDIT
+        Count++;
+#endif
+    }
+
+#if AUDIT
+    public void Extra() { }
+#endif
+
+    public Either<Error, int> Run(int x)
+    {
+        return Left<Error, int>(Error.New(new ArgumentOutOfRangeException(nameof(x))));
+    }
+
+#if AUDIT
+    public void More() { }
+#endif
+}");
+
+    private const string Tagging = @"
+public static class Tagging
+{
+    public static T Tag<T>(this T exception, string tag) where T : Exception => exception;
+}
+";
+
+    // BS3-RS-003 (owner call D10): a directive directly behind a throw expression. An inactive block there
+    // continues the exception; after the fix it would apply to the returned failure instead.
+    [Theory]
+    [InlineData("", "[|throw new FormatException(s)|]\n#if TRACE_ERRORS\n                .Tag(\"parse\")\n#endif")]
+    [InlineData("#define TRACE_ERRORS\n", "[|throw new FormatException(s)\n#if TRACE_ERRORS\n                .Tag(\"parse\")|]\n#endif")]
+    public Task NoCodeFixWhenAConditionalBlockFollowsTheThrowExpression(string define, string thrown) =>
+        VerifyNoFixAsync(define + Usings + Tagging + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) =>
+        int.TryParse(s, out var n)
+            ? n
+            : " + thrown + @"
+            ;
+}");
+
+    // Any directive there, not only a conditional one: the same rule as for a directive inside the throw.
+    [Fact]
+    public Task NoCodeFixWhenADirectiveFollowsTheThrowExpression() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) =>
+        int.TryParse(s, out var n)
+            ? n
+            : [|throw new FormatException(s)|]
+#pragma warning disable CS0168
+            ;
+#pragma warning restore CS0168
+}");
+
+    // #17 review round 2: in top-level statements the whole file counts. A block that is switched off behind
+    // the statements hangs on the type that follows them.
+    [Fact]
+    public Task NoCodeFixInTopLevelStatementsOfAFileWithAConditionalDirective() =>
+        AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyNoFixAsync(
+            Usings + @"
+Console.WriteLine(Run(1));
+
+Either<Error, int> Run(int x)
+{
+    [|throw new ArgumentOutOfRangeException(nameof(x));|]
+}
+#if AUDIT
+Console.WriteLine(2);
+#endif
+
+public static class Extra { }
+",
+            null,
+            "CS8805");
 }

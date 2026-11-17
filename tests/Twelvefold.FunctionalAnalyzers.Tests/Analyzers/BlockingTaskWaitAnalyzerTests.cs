@@ -1296,9 +1296,6 @@ public class Sample
 
     public async Task RunAsync(Task<Option<int>> input)
     {
-#if AUDIT
-        Count++;
-#endif
 #pragma warning disable CS0168
         input[|.Wait()|];
 #pragma warning restore CS0168
@@ -1311,9 +1308,6 @@ public class Sample
 
     public async Task RunAsync(Task<Option<int>> input)
     {
-#if AUDIT
-        Count++;
-#endif
 #pragma warning disable CS0168
         await input;
 #pragma warning restore CS0168
@@ -1710,11 +1704,13 @@ public sealed class ResultAwaiter : INotifyCompletion
     public void OnCompleted(Action continuation) => _task.GetAwaiter().OnCompleted(continuation);
 }");
 
-    // #14 review: asking whether the lock is held needs no owner, so it doesn't turn the fix off.
+    // BS3-FX-009 reverses a pin from the #14 review ("asking whether the lock is held needs no owner, so it
+    // doesn't turn the fix off"). The question doesn't throw, but a member that asks it runs under a lock its
+    // caller holds, like one that releases it, and where the question stands isn't worked out: before the
+    // blocking call (here) the answer is the same after the fix, behind it the answer changes.
     [Fact]
-    public Task CodeFixInMemberThatOnlyAsksAboutTheLock() =>
-        VerifyCodeFixAsync(
-            ThreadingUsings + @"
+    public Task NoCodeFixInMemberThatAsksAboutTheLockBeforeTheCall() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
 public class Sample
 {
     private static readonly object Gate = new object();
@@ -1723,17 +1719,6 @@ public class Sample
     {
         var held = Monitor.IsEntered(Gate);
         return input[|.Result|].IfNone(held ? 1 : 0);
-    }
-}",
-            ThreadingUsings + @"
-public class Sample
-{
-    private static readonly object Gate = new object();
-
-    public async Task<int> RunAsync(Task<Option<int>> input)
-    {
-        var held = Monitor.IsEntered(Gate);
-        return (await input).IfNone(held ? 1 : 0);
     }
 }");
 
@@ -2085,4 +2070,627 @@ public class LoadTask : Task<Option<int>>
         return [|Result|];
     }
 }");
+
+    // ---- Break-squad run 3, PR G: guards that keep the fix from changing what the program does ----
+
+    // BS3-FX-002: the lock statement is the usual way to take a monitor. The compiler rejects an await written
+    // inside its body, but not one in a local function or lambda that runs under it. After the fix the rest of
+    // the local function runs on another thread and waits for the lock its caller still holds.
+    [Fact]
+    public Task NoCodeFixInLocalFunctionThatRunsUnderALockStatement() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+    private static int _value;
+
+    private static Task<Option<int>> Load() => Task.FromResult<Option<int>>(42);
+
+    public static async Task<string> Update()
+    {
+        async Task<int> LoadAndStore()
+        {
+            var value = Load()[|.Result|].IfNone(0);
+            lock (Gate) { _value = value; }
+            return value;
+        }
+
+        lock (Gate)
+        {
+            return ""stored "" + LoadAndStore().GetAwaiter().GetResult();
+        }
+    }
+}");
+
+    // The whole member is read, as for Monitor.Enter: which function runs under which lock isn't worked out.
+    [Theory]
+    [InlineData("lock (Gate) { Count++; }")]
+    [InlineData("lock (Modern) { Count++; }")]
+    [InlineData("Action bump = () => { lock (Gate) { Count++; } }; bump();")]
+    [InlineData("void Bump() { lock (Gate) { Count++; } } Bump();")]
+    public Task NoCodeFixInMemberWithALockStatement(string statement) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+    private static readonly Lock Modern = new Lock();
+    public static int Count;
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + statement + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    // BS3-FX-009: a member that asks whether this thread holds a lock runs under that lock, taken by a caller.
+    // After an await the question is asked on another thread and the answer is no.
+    [Theory]
+    [InlineData("if (!Monitor.IsEntered(Gate)) return 0;")]
+    [InlineData("if (!Slim.IsWriteLockHeld) return 0;")]
+    [InlineData("if (!Slim.IsReadLockHeld) return 0;")]
+    [InlineData("if (!Slim.IsUpgradeableReadLockHeld) return 0;")]
+    [InlineData("if (!Legacy.IsWriterLockHeld) return 0;")]
+    [InlineData("if (!Legacy.IsReaderLockHeld) return 0;")]
+    [InlineData("if (!Modern.IsHeldByCurrentThread) return 0;")]
+    [InlineData("if (!Spin.IsHeldByCurrentThread) return 0;")]
+    public Task NoCodeFixInMemberThatAsksWhetherAThreadAffineLockIsHeld(string assertion) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+    private static readonly ReaderWriterLockSlim Slim = new ReaderWriterLockSlim();
+    private static readonly ReaderWriterLock Legacy = new ReaderWriterLock();
+    private static readonly Lock Modern = new Lock();
+    public static SpinLock Spin = new SpinLock(enableThreadOwnerTracking: true);
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        var value = input[|.Result|];
+        " + assertion + @"
+        return value.IfNone(0);
+    }
+}");
+
+    private const string TransactionUsings = "using System.Transactions;\n" + ThreadingUsings;
+
+    // BS3-FX-001 (owner call D11): a TransactionScope that doesn't flow, and ExecutionContext.SuppressFlow(), must
+    // be disposed on the thread that created them. After an await the dispose can run on another thread and
+    // throws InvalidOperationException.
+    [Theory]
+    [InlineData("using var scope = new TransactionScope();")]
+    [InlineData("using var scope = new TransactionScope(TransactionScopeOption.Required);")]
+    [InlineData("using TransactionScope scope = new(TransactionScopeOption.Required, TimeSpan.FromSeconds(30));")]
+    [InlineData("using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);")]
+    [InlineData("var flows = TransactionScopeAsyncFlowOption.Enabled; using var scope = new TransactionScope(flows);")]
+    [InlineData("using var flow = ExecutionContext.SuppressFlow();")]
+    [InlineData("var flow = ExecutionContext.SuppressFlow(); flow.Undo();")]
+    [InlineData("Func<AsyncFlowControl> suppress = ExecutionContext.SuppressFlow; using var flow = suppress();")]
+    public Task NoCodeFixInMemberWithAScopeBoundToItsThread(string scope) =>
+        VerifyNoFixAsync(TransactionUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + scope + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    // #17 review: ending a suppressed flow counts on its own, like releasing a lock. A caller may have suppressed
+    // it, and after an await the member would end it on another thread.
+    [Theory]
+    [InlineData("flow.Undo();")]
+    [InlineData("flow.Dispose();")]
+    [InlineData("ExecutionContext.RestoreFlow();")]
+    [InlineData("Action restore = ExecutionContext.RestoreFlow; restore();")]
+    public Task NoCodeFixInMemberThatEndsASuppressedFlow(string end) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, AsyncFlowControl flow)
+    {
+        var value = input[|.Result|];
+        " + end + @"
+        return value.IfNone(0);
+    }
+}");
+
+    // A scope created with TransactionScopeAsyncFlowOption.Enabled follows the async flow and can be disposed
+    // after an await.
+    [Theory]
+    [InlineData("new TransactionScope(TransactionScopeAsyncFlowOption.Enabled)")]
+    [InlineData("new TransactionScope(TransactionScopeOption.Required, TransactionScopeAsyncFlowOption.Enabled)")]
+    [InlineData("new TransactionScope(TransactionScopeOption.Required, asyncFlowOption: TransactionScopeAsyncFlowOption.Enabled)")]
+    public Task CodeFixInMemberWithATransactionScopeThatFlows(string creation)
+    {
+        static string Source(string creation, string read) => TransactionUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        using var scope = " + creation + @";
+        var value = " + read + @";
+        scope.Complete();
+        return value.IfNone(0);
+    }
+}";
+
+        return VerifyCodeFixAsync(Source(creation, "input[|.Result|]"), Source(creation, "await input"));
+    }
+
+    // BS3-FX-003 (owner call D9): the callee hands back a Task<Task> and drops the lambda's own task. While the
+    // lambda blocks it finishes before the outer task does; with an await the caller goes on before the rest.
+    [Theory]
+    [InlineData("await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); });")]
+    [InlineData("await Task.Factory.StartNew(async delegate { total += Load(1)[|.Result|].IfNone(0); });")]
+    [InlineData("await Task.Factory.StartNew((Func<Task>)(async () => { total += Load(1)[|.Result|].IfNone(0); }));")]
+    [InlineData("await Task.Factory.StartNew(async () => Load(1)[|.Result|].IfNone(0));")]
+    [InlineData("await Task.CompletedTask.ContinueWith(async _ => { total += Load(2)[|.Result|].IfNone(0); });")]
+    [InlineData("var started = new Task<Task>(async () => { total += Load(1)[|.Result|].IfNone(0); }); started.Start(); await started;")]
+    public Task NoCodeFixInAsyncLambdaWhoseTaskTheCalleeDrops(string statement) =>
+        VerifyNoFixAsync(LinqUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public async Task<int> SumAsync()
+    {
+        var total = 0;
+        " + statement + @"
+        return total;
+    }
+}");
+
+    private const string LinqUsings = "using System.Linq;\n" + CollectionUsings;
+
+    // #17 review: only TaskExtensions.Unwrap hands the inner task on. Another method of that name says nothing.
+    [Fact]
+    public Task NoCodeFixWhenAnotherMethodNamedUnwrapFollowsTheCall() =>
+        VerifyNoFixAsync(LinqUsings + @"
+public static class Tasks
+{
+    public static Task Unwrap(this Task<Task> task, bool log) => task;
+}
+
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public async Task<int> SumAsync()
+    {
+        var total = 0;
+        await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); }).Unwrap(false);
+        return total;
+    }
+}");
+
+    // Task.Run unwraps the lambda's task, Unwrap() hands it on (however it is written), a second await waits for
+    // it, and Task.WhenAll waits for each one.
+    [Theory]
+    [InlineData(
+        "await (Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); })).Unwrap();",
+        "await (Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); })).Unwrap();")]
+    [InlineData(
+        "await System.Threading.Tasks.TaskExtensions.Unwrap(Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); }));",
+        "await System.Threading.Tasks.TaskExtensions.Unwrap(Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); }));")]
+    [InlineData(
+        "await await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); });",
+        "await await Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); });")]
+    [InlineData(
+        "await Task.Run(async () => { total += Load(1)[|.Result|].IfNone(0); });",
+        "await Task.Run(async () => { total += (await Load(1)).IfNone(0); });")]
+    [InlineData(
+        "await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); }).Unwrap();",
+        "await Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); }).Unwrap();")]
+    [InlineData(
+        "await Task.WhenAll(new[] { 1, 2 }.Select(async x => { total += Load(x)[|.Result|].IfNone(0); }));",
+        "await Task.WhenAll(new[] { 1, 2 }.Select(async x => { total += (await Load(x)).IfNone(0); }));")]
+    public Task CodeFixInAsyncLambdaWhoseTaskIsAwaited(string statement, string fixedStatement)
+    {
+        static string Source(string statement) => LinqUsings + @"
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public async Task<int> SumAsync()
+    {
+        var total = 0;
+        " + statement + @"
+        return total;
+    }
+}";
+
+        return VerifyCodeFixAsync(Source(statement), Source(fixedStatement));
+    }
+
+    // BS3-FX-004: [field: ThreadStatic] puts the attribute on an auto-property's backing field, and Thread's data
+    // slots are per-thread storage as well.
+    [Theory]
+    [InlineData("Depth++;")]
+    [InlineData("var depth = Depth;")]
+    [InlineData("Sample.Depth = 1;")]
+    [InlineData("Thread.SetData(Slot, 1);")]
+    [InlineData("var data = Thread.GetData(Slot);")]
+    public Task NoCodeFixInMemberThatTouchesAThreadStaticAutoPropertyOrDataSlot(string touch) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    [field: ThreadStatic]
+    public static int Depth { get; set; }
+
+    private static readonly LocalDataStoreSlot Slot = Thread.AllocateDataSlot();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        " + touch + @"
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}");
+
+    [Fact]
+    public Task CodeFixInMemberThatTouchesAPlainStaticAutoProperty() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Depth { get; set; }
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Depth++;
+        var value = input[|.Result|];
+        return value.IfNone(0);
+    }
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Depth { get; set; }
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+        Depth++;
+        var value = await input;
+        return value.IfNone(0);
+    }
+}");
+
+    // BS3-FX-005: two more things that can't be kept across an await and that the compiler only reports while
+    // emitting (CS8178, CS4007), where the compile check can't see them.
+    [Fact]
+    public Task NoCodeFixNextToAnInlineArrayElement() =>
+        VerifyNoFixAsync("using System.Runtime.CompilerServices;\n" + Usings + @"
+[InlineArray(4)]
+public struct Counters
+{
+    private int _first;
+}
+
+public class Sample
+{
+    public async Task<int> TallyAsync(Task<Option<int>> input)
+    {
+        var counters = new Counters();
+        counters[1] += input[|.Result|].IfNone(0);
+        return counters[1];
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixNextToALocalOfATypeParameterThatAllowsRefStruct() =>
+        VerifyNoFixAsync(Usings + @"
+public class Sample
+{
+    private static T Make<T>() where T : allows ref struct => default!;
+
+    private static void Use<T>(T value) where T : allows ref struct { }
+
+    public async Task<int> RunAsync<T>(Task<Option<int>> input) where T : allows ref struct
+    {
+        var scratch = Make<T>();
+        var loaded = input[|.Result|];
+        Use(scratch);
+        return loaded.IfNone(0);
+    }
+}");
+
+    // BS3-RS-001 (owner call D10): the guards read the code of the configuration the fix runs in. A catch or a
+    // lock inside an inactive #if branch isn't code there, so a member with a conditional directive can't be judged.
+    [Fact]
+    public Task NoCodeFixWhenACatchSitsInAnInactiveBranch() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<string> RunAsync(Task<Option<int>> input)
+    {
+        try
+        {
+            var value = input[|.Result|];
+            return value.ToString();
+        }
+#if RETRY
+        catch (AggregateException ex) when (ex.InnerException is TimeoutException)
+        {
+            return ""timed out, retry scheduled"";
+        }
+#endif
+        catch (Exception)
+        {
+            return ""failed for good"";
+        }
+    }
+}");
+
+    [Fact]
+    public Task NoCodeFixWhenALockSitsInAnInactiveBranch() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    private static readonly object Gate = new object();
+
+    public async Task<int> RunAsync(Task<Option<int>> input)
+    {
+#if SERIALIZED
+        Monitor.Enter(Gate);
+#endif
+        try
+        {
+            return input[|.Result|].IfNone(0);
+        }
+        finally
+        {
+#if SERIALIZED
+            Monitor.Exit(Gate);
+#endif
+        }
+    }
+}");
+
+    // The accepted cost: a conditional directive anywhere in the member turns the fix off, also one that has
+    // nothing to do with the blocking call, and one in a local function.
+    [Theory]
+    [InlineData("#if AUDIT\n        Count++;\n#endif")]
+    [InlineData("#if DEBUG\n        Count++;\n#else\n        Count--;\n#endif")]
+    [InlineData("void Audit()\n        {\n#if AUDIT\n            Count++;\n#endif\n        }\n\n        Audit();")]
+    public Task NoCodeFixInMemberWithAConditionalDirective(string code) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public static int Count;
+
+    public async Task RunAsync(Task<Option<int>> input)
+    {
+        " + code + @"
+        input[|.Wait()|];
+    }
+}");
+
+    // Other members aren't read, so their directives don't count, and neither does one in front of this member.
+    [Fact]
+    public Task CodeFixNextToMembersWithConditionalDirectives() =>
+        VerifyCodeFixAsync(
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Count;
+
+    public void Audit()
+    {
+#if AUDIT
+        Count++;
+#endif
+    }
+
+#if AUDIT
+    public void Extra() { }
+#endif
+
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        return input[|.Result|];
+    }
+
+#if AUDIT
+    public void More() { }
+#endif
+}",
+            ThreadingUsings + @"
+public class Sample
+{
+    public static int Count;
+
+    public void Audit()
+    {
+#if AUDIT
+        Count++;
+#endif
+    }
+
+#if AUDIT
+    public void Extra() { }
+#endif
+
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        return await input;
+    }
+
+#if AUDIT
+    public void More() { }
+#endif
+}");
+
+    // BS3-RS-003 (owner call D10): a directive directly behind the blocking call. An inactive block there
+    // continues the expression being rewritten, and await binds looser than the member access it would get.
+    [Theory]
+    [InlineData("")]
+    [InlineData("#define FLATTEN\n")]
+    public Task NoCodeFixWhenAConditionalBlockFollowsTheBlockingCall(string define) =>
+        VerifyNoFixAsync(define + ThreadingUsings + @"
+public class Sample
+{
+    public async Task<object> RunAsync(Task<Option<int>> input)
+    {
+        var value = input[|.Result|]
+#if FLATTEN
+            .IfNone(0)
+#endif
+            ;
+        return value;
+    }
+}");
+
+    // Any directive there, not only a conditional one: the same rule as for a directive inside the call.
+    [Fact]
+    public Task NoCodeFixWhenADirectiveFollowsTheBlockingCall() =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<Option<int>> RunAsync(Task<Option<int>> input)
+    {
+        var value = input[|.Result|]
+#pragma warning disable CS0168
+            ;
+#pragma warning restore CS0168
+        return value;
+    }
+}");
+
+    // Run-time facts the guards above rest on.
+
+    /// <summary>Creates something on one thread and disposes it on another; returns what the dispose threw.</summary>
+    private static Exception? DisposeOnAnotherThread(Func<IDisposable> create)
+    {
+        Exception? thrown = null;
+        var owner = new Thread(() =>
+        {
+            var disposable = create();
+            var other = new Thread(() => thrown = Record.Exception(disposable.Dispose));
+            other.Start();
+            other.Join();
+            if (thrown is not null)
+            {
+                disposable.Dispose(); // the failed dispose left it open; close it where it was created
+            }
+        });
+        owner.Start();
+        owner.Join();
+        return thrown;
+    }
+
+    [Fact]
+    public void ATransactionScopeThatDoesNotFlowMustBeDisposedOnItsOwnThread()
+    {
+        Assert.IsType<InvalidOperationException>(DisposeOnAnotherThread(() => new System.Transactions.TransactionScope()));
+        Assert.Null(DisposeOnAnotherThread(() =>
+            new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled)));
+    }
+
+    [Fact]
+    public void SuppressedFlowMustBeRestoredOnItsOwnThread() =>
+        Assert.IsType<InvalidOperationException>(DisposeOnAnotherThread(() => ExecutionContext.SuppressFlow()));
+
+    [Fact]
+    public void RestoringAFlowThatThisThreadDidNotSuppressThrows()
+    {
+        Exception? thrown = null;
+        var other = new Thread(() => thrown = Record.Exception(ExecutionContext.RestoreFlow));
+        other.Start();
+        other.Join();
+
+        Assert.IsType<InvalidOperationException>(thrown);
+    }
+
+    [Fact]
+    public async Task AwaitingStartNewWithAnAsyncLambdaWaitsForTheOuterTaskOnly()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var total = 0;
+
+        var inner = await Task.Factory.StartNew(
+            async () =>
+            {
+                await gate.Task.ConfigureAwait(false);
+                Volatile.Write(ref total, 10);
+            },
+            CancellationToken.None,
+            TaskCreationOptions.None,
+            TaskScheduler.Default).ConfigureAwait(true);
+
+        Assert.Equal(0, Volatile.Read(ref total)); // the outer task is done; the lambda is still waiting
+        gate.SetResult();
+        await inner.ConfigureAwait(true);
+        Assert.Equal(10, Volatile.Read(ref total));
+    }
+
+    [field: ThreadStatic]
+    private static int PerThread { get; set; }
+
+    [Fact]
+    public void AnAutoPropertyWithAThreadStaticBackingFieldHasOneValuePerThread()
+    {
+        PerThread = 5;
+        var seenOnOtherThread = -1;
+        var other = new Thread(() => seenOnOtherThread = PerThread);
+        other.Start();
+        other.Join();
+
+        Assert.Equal(5, PerThread);
+        Assert.Equal(0, seenOnOtherThread);
+    }
+
+    [Fact]
+    public void AMonitorIsHeldByTheThreadThatEnteredItOnly()
+    {
+        var gate = new object();
+        var heldOnOtherThread = true;
+        lock (gate)
+        {
+            var other = new Thread(() => heldOnOtherThread = Monitor.IsEntered(gate));
+            other.Start();
+            other.Join();
+            Assert.True(Monitor.IsEntered(gate));
+        }
+
+        Assert.False(heldOnOtherThread);
+    }
+
+    // #17 review round 2: top-level statements have no closing brace, so a block that is switched off behind them
+    // hangs on whatever comes next (a type, or the end of the file). The whole file counts there.
+    [Theory]
+    [InlineData("#if AUDIT\nConsole.WriteLine(1);\n#endif\n", "")]
+    [InlineData("", "#if AUDIT\nConsole.WriteLine(2);\n#endif\n")]
+    [InlineData("", "#if AUDIT\nConsole.WriteLine(2);\n#endif\npublic static class Extra { }\n")]
+    [InlineData("", "public static class Extra\n{\n#if AUDIT\n    public static int Count;\n#endif\n}\n")]
+    public Task NoCodeFixInTopLevelStatementsOfAFileWithAConditionalDirective(string before, string after) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyNoFixAsync(
+            "using System;\n" + Usings + before + @"await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+var result = input[|.Result|];
+Console.WriteLine(result);
+" + after,
+            null,
+            "CS8805");
+
+    [Fact]
+    public Task CodeFixInTopLevelStatementsOfAFileWithOtherDirectives()
+    {
+        static string Source(string read) => "using System;\n" + Usings + @"#pragma warning disable CS0168
+await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+#region read
+var result = " + read + @";
+#endregion
+Console.WriteLine(result);
+
+public static class Extra { }
+";
+
+        return AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyCodeFixAsync(
+            Source("input[|.Result|]"), Source("await input"), allowedCompilerDiagnostics: "CS8805");
+    }
 }

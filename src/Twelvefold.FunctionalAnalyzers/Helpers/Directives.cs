@@ -1,4 +1,6 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
 
@@ -11,6 +13,12 @@ namespace Twelvefold.FunctionalAnalyzers.Helpers;
 /// and <see cref="CompileCheck"/> can't tell: it compiles one configuration, and inactive code isn't compiled
 /// at all. Carrying directives across was tried per fix and kept missing a path, so the fixes stay out instead.
 /// The diagnostic still reports.
+/// </para>
+/// <para>
+/// The same blind spot reaches further than the rewritten code. A directive directly behind it can hold the rest
+/// of the expression for another configuration (<see cref="After"/>). And the checks that decide whether a fix
+/// keeps the program's behavior (is there a catch, a lock) read syntax nodes, where an inactive branch is no
+/// code at all (<see cref="ConditionalInMemberAround"/>).
 /// </para>
 /// </summary>
 internal static class Directives
@@ -39,4 +47,51 @@ internal static class Directives
 
         return false;
     }
+
+    /// <summary>
+    /// True when a directive directly follows <paramref name="node"/>: it sits in front of the next token. An
+    /// inactive <c>#if</c> block there can continue the expression ("task.Result #if X .IfNone(0) #endif ;"), and
+    /// the rewritten expression isn't what that continuation was written for.
+    /// </summary>
+    public static bool After(SyntaxNode node) =>
+        node.GetLastToken().GetNextToken().LeadingTrivia.Any(trivia => trivia.IsDirective);
+
+    /// <summary>
+    /// True when the member around <paramref name="node"/> (the method, constructor, property or field
+    /// declaration with its lambdas and local functions) contains an <c>#if</c>, <c>#elif</c>, <c>#else</c> or
+    /// <c>#endif</c>. Such a member has code the fix can't see: a catch or a lock in a branch that is inactive
+    /// while the fix runs is only text. Directives in front of the member (an <c>#endif</c> that closes a block
+    /// around the member before it) don't count, and other members aren't read.
+    /// <para>
+    /// For top-level statements the whole file counts, with the types declared in it. The statements have no
+    /// closing brace, so a block that is switched off behind them is trivia of whatever comes next, a type or
+    /// the end of the file, and can't be told from a block around that type.
+    /// </para>
+    /// </summary>
+    public static bool ConditionalInMemberAround(SyntaxNode node)
+    {
+        var member = node.AncestorsAndSelf().FirstOrDefault(ancestor => ancestor
+            is CompilationUnitSyntax
+            or (MemberDeclarationSyntax and not GlobalStatementSyntax));
+        if (member is null || !member.ContainsDirectives)
+        {
+            return false;
+        }
+
+        if (member is CompilationUnitSyntax)
+        {
+            return member.DescendantTrivia().Any(IsConditional);
+        }
+
+        var start = member.SpanStart;
+        return member
+            .DescendantTrivia(child => child == member || child is not BaseTypeDeclarationSyntax)
+            .Any(trivia => trivia.SpanStart >= start && IsConditional(trivia));
+    }
+
+    private static bool IsConditional(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.IfDirectiveTrivia)
+        || trivia.IsKind(SyntaxKind.ElifDirectiveTrivia)
+        || trivia.IsKind(SyntaxKind.ElseDirectiveTrivia)
+        || trivia.IsKind(SyntaxKind.EndIfDirectiveTrivia);
 }

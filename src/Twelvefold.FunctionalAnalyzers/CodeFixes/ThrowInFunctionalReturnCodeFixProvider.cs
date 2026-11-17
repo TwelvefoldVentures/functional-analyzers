@@ -85,9 +85,18 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
             return; // the method's own catch handles this throw; a return would skip it
         }
 
-        if (Directives.Inside((SyntaxNode?)throwStatement ?? throwExpression!))
+        var thrown = (SyntaxNode?)throwStatement ?? throwExpression!;
+        if (Directives.Inside(thrown) || (throwExpression is not null && Directives.After(throwExpression)))
         {
-            return; // "throw #if X a #else b #endif": only the active branch would be converted, the other left broken
+            // "throw #if X a #else b #endif": only the active branch would be converted, the other left broken.
+            // "throw new X() #if Y .Tag(…) #endif": the inactive call would land on the failure, not the exception.
+            // (A throw statement ends at its semicolon, so nothing behind it continues it.)
+            return;
+        }
+
+        if (Directives.ConditionalInMemberAround(thrown))
+        {
+            return; // a catch in an inactive #if branch is invisible to IsInsideTryWithCatch
         }
 
         var position = exceptionExpression.SpanStart;
