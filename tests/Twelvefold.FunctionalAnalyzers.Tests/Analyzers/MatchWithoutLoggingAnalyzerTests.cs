@@ -2584,4 +2584,26 @@ public class Sample
     {" + body + @"
     }
 }");
+
+    // #19 review: Match has overloads that take Action handlers. A handler bound to one returns nothing, so it
+    // returns no Left: "e => State = Left(e)" stores the failure, and that is not what this rule is about.
+    [Theory]
+    [InlineData("e => State = Prelude.Left<Error, int>(e)")]
+    [InlineData("e => { State = Prelude.Left<Error, int>(e); }")]
+    [InlineData("e => Prelude.Left<Error, int>(e)")]
+    public Task DoesNotReportAHandlerThatReturnsNothing(string handler) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> State { get; set; }
+
+    public int Value { get; set; }
+
+    public void Handle(Either<Error, int> result)
+    {
+        result.Match(
+            Right: value => { Value = value; },
+            Left: " + handler + @");
+    }
+}");
 }

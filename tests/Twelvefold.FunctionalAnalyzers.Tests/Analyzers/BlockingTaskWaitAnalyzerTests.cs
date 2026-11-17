@@ -2925,27 +2925,38 @@ public class Sample
     }
 
     // The walk visits each type parameter once. Without that, type parameters that are each constrained to all
-    // the later ones cost a path per combination: these 23 took about a second per call, 15 s here.
+    // the later ones cost a path per combination, for every call: with these 23, about half a second per call.
+    // The test compares many calls with one call on the same declaration, so it doesn't depend on how fast the
+    // machine compiles: the calls add about 15 s without the visited set and next to nothing with it.
     [Fact]
     public async Task ConstraintWalkVisitsEachTypeParameterOnce()
     {
-        const int count = 23;
-        var names = Enumerable.Range(0, count).Select(i => "T" + i).ToList();
-        var constraints = string.Concat(names.Take(count - 1).Select((name, i) => $" where {name} : {string.Join(", ", names.Skip(i + 1))}"))
-            + $" where T{count - 1} : Task<int>";
-        var source = Usings + @"
+        static async Task<TimeSpan> MeasureAsync(int calls)
+        {
+            const int count = 23;
+            var names = Enumerable.Range(0, count).Select(i => "T" + i).ToList();
+            var constraints = string.Concat(names.Take(count - 1).Select((name, i) => $" where {name} : {string.Join(", ", names.Skip(i + 1))}"))
+                + $" where T{count - 1} : Task<int>";
+            var source = Usings + @"
 public class Sample
 {
     public void Run<" + string.Join(", ", names) + ">(T0 input)" + constraints + @"
     {
-" + string.Concat(Enumerable.Repeat("        input.Wait();\n", 30)) + @"    }
+" + string.Concat(Enumerable.Repeat("        input.Wait();\n", calls)) + @"    }
 }";
 
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(new BlockingTaskWaitAnalyzer(), source);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(new BlockingTaskWaitAnalyzer(), source).ConfigureAwait(false);
+            Assert.Empty(diagnostics);
+            return timer.Elapsed;
+        }
 
-        Assert.Empty(diagnostics);
-        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(8), $"took {timer.Elapsed}");
+        var oneCall = await MeasureAsync(1).ConfigureAwait(true);
+        var manyCalls = await MeasureAsync(30).ConfigureAwait(true);
+
+        Assert.True(
+            manyCalls < (oneCall * 3) + TimeSpan.FromSeconds(3),
+            $"30 calls took {manyCalls}, one call {oneCall}");
     }
 
     // Forms on the callback's own parameter that TFP003.md lists as still flagged (post-1.0 backlog).

@@ -85,6 +85,13 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
 
+        if (semanticModel.GetSymbolInfo(function, cancellationToken).Symbol is IMethodSymbol { ReturnsVoid: true })
+        {
+            // Match has overloads that take Action handlers. A handler bound to one returns nothing, whatever its
+            // expression body evaluates to: "e => _state = Left(e)" stores the Left, it doesn't hand it on.
+            return false;
+        }
+
         var leftExpressions = returnExpressions
             .Where(expr => IsLeftExpression(expr, semanticModel, cancellationToken))
             .ToList();
