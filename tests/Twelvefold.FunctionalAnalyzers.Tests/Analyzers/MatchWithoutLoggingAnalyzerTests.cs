@@ -2606,4 +2606,14 @@ public class Sample
             Left: " + handler + @");
     }
 }");
+
+    // Prelude.match for Option exists in LanguageExt v4 and v5, so this spelling is checked on both.
+    [Fact]
+    public Task ReportsPreludeMatchOnOption() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Option<int> maybe) =>
+        Prelude.match(maybe, Some: value => Prelude.Right<Error, int>(value), None: () => [|Prelude.Left<Error, int>(Error.New(""none""))|]);
+}");
 }
