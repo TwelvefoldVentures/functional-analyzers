@@ -606,10 +606,13 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // at the top of the file stay above the using.
         var firstToken = unit.GetFirstToken(includeZeroWidth: true);
         var leading = firstToken.LeadingTrivia;
-        if (leading.Any(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia) && ExternAlias.IsMatch(trivia.ToString())))
+        if (leading.Any(trivia =>
+            (trivia.IsKind(SyntaxKind.DisabledTextTrivia) && ExternAlias.IsMatch(trivia.ToString()))
+            || (IsDefine(trivia) && trivia.GetStructure() is DirectiveTriviaSyntax { IsActive: false })))
         {
-            // An extern alias in a group that is switched off right now: a using above it is CS0439 in the
-            // configuration that has it. No using, and the compile check drops the logger.
+            // An extern alias or a #define in a group that is switched off right now: a using above it is CS0439
+            // or CS1032 in the configuration that has it. (The alias is disabled text there; the #define is
+            // still a directive, marked inactive.) No using, and the compile check drops the logger.
             return unit;
         }
 

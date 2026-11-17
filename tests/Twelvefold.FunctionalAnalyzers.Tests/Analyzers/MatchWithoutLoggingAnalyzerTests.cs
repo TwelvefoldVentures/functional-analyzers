@@ -2368,6 +2368,9 @@ public class Sample
     [Theory]
     [InlineData("#define LEGACY\n#if LEGACY\nextern alias Self;\n#endif\n\n")]
     [InlineData("#if LEGACY\nextern alias Self;\n#endif\n\n")]
+    // #18 review round 3: the same for a #define in a group that is switched off (CS1032 where it is on).
+    [InlineData("#if LEGACY\n#define VERBOSE\n#endif\n\n")]
+    [InlineData("#if LEGACY\n  # undef VERBOSE\n#endif\n\n")]
     public Task NoCodeFixWhenTheUsingWouldMeetAConditionalExternAlias(string top) =>
         AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoFixAsync(
             top + NoUsingsMembers,
