@@ -55,6 +55,9 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
             IPropertySymbol { IsIndexer: true } => "an indexer",
             IPropertySymbol => "a property",
             IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "an operator",
+            // "static T IOps<C>.operator +(…)": its kind is the explicit implementation, the operator is what it implements.
+            IMethodSymbol { MethodKind: MethodKind.ExplicitInterfaceImplementation } method
+                when method.ExplicitInterfaceImplementations.Any(implemented => implemented.MethodKind is MethodKind.Conversion or MethodKind.UserDefinedOperator) => "an operator",
             _ => "a method",
         };
 

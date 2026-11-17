@@ -36,7 +36,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var symbol = context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol as IMethodSymbol;
-        if (symbol is null || !string.Equals(symbol.Name, "Match", StringComparison.Ordinal))
+        if (symbol is null || !IsMatchName(symbol.Name))
         {
             return;
         }
@@ -124,8 +124,8 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// The values an expression can return, looking through parentheses, casts, the null-forgiving <c>!</c>, the
-    /// branches of <c>?:</c> and <c>switch</c> expressions and both sides of <c>??</c>: in
-    /// <c>c ? Left(e) : Right(0)</c>, both calls.
+    /// branches of <c>?:</c> and <c>switch</c> expressions, both sides of <c>??</c> and the right-hand side of
+    /// <c>=</c> and <c>??=</c>: in <c>c ? Left(e) : Right(0)</c>, both calls.
     /// </summary>
     private static IEnumerable<ExpressionSyntax> ReturnedValues(ExpressionSyntax expression) =>
         expression switch
@@ -136,6 +136,10 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
                 ReturnedValues(postfix.Operand),
             BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression) =>
                 ReturnedValues(coalesce.Left).Concat(ReturnedValues(coalesce.Right)),
+            // "e => _last = Left(e)", "e => _cached ??= Left(e)": the value of an assignment is what was assigned.
+            AssignmentExpressionSyntax assignment
+                when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) || assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression) =>
+                ReturnedValues(assignment.Right),
             ConditionalExpressionSyntax conditional => ReturnedValues(conditional.WhenTrue).Concat(ReturnedValues(conditional.WhenFalse)),
             SwitchExpressionSyntax switchExpression => switchExpression.Arms.SelectMany(arm => ReturnedValues(arm.Expression)),
             _ => new[] { expression },
@@ -170,12 +174,62 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     /// argument (also above a <c>Left:</c> name). A comment at the end of a line, behind a comma or the opening
     /// parenthesis, belongs to neither neighbor. Counting it for the argument after it would silence a handler
     /// the comment's author wasn't looking at, and a way to suppress can be added later but not taken away.
+    /// <para>
+    /// For the same reason a comment counts for the innermost handler it sits in. One inside the handler of a
+    /// nested Match, or above that handler's argument, was written about that handler and says nothing about the
+    /// one around it.
+    /// </para>
+    /// <para>
+    /// "///" counts like "//": it is a plain comment where the parser doesn't read doc comments and
+    /// documentation trivia where it does (GenerateDocumentationFile), and the same source has to give the same
+    /// answer in both.
+    /// </para>
     /// </summary>
     private static bool IsAcknowledged(AnonymousFunctionExpressionSyntax function, ArgumentSyntax argument) =>
         argument.GetLeadingTrivia()
-            .Concat(function.DescendantTrivia())
-            .Any(trivia => trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+            .Concat(function.DescendantTrivia().Where(trivia => !BelongsToNestedHandler(trivia, function)))
+            .Any(trivia => (trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia))
                 && trivia.ToString().Contains("TFP002", StringComparison.Ordinal));
+
+    /// <summary>
+    /// True when the trivia sits in an argument of a Match call inside <paramref name="function"/> that passes a
+    /// handler: inside that handler, or in front of its argument.
+    /// </summary>
+    private static bool BelongsToNestedHandler(SyntaxTrivia trivia, AnonymousFunctionExpressionSyntax function) =>
+        trivia.Token.Parent is { } node
+        && node.AncestorsAndSelf()
+            .TakeWhile(ancestor => ancestor != function)
+            .OfType<ArgumentSyntax>()
+            .Any(IsHandlerArgument);
+
+    private static bool IsHandlerArgument(ArgumentSyntax argument)
+    {
+        var expression = argument.Expression;
+        while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        {
+            expression = expression is ParenthesizedExpressionSyntax parenthesized
+                ? parenthesized.Expression
+                : ((CastExpressionSyntax)expression).Expression;
+        }
+
+        return expression is AnonymousFunctionExpressionSyntax
+            && argument.Parent?.Parent is InvocationExpressionSyntax invocation
+            && invocation.Expression switch
+            {
+                MemberAccessExpressionSyntax memberAccess => IsMatchName(memberAccess.Name.Identifier.ValueText),
+                MemberBindingExpressionSyntax memberBinding => IsMatchName(memberBinding.Name.Identifier.ValueText),
+                SimpleNameSyntax name => IsMatchName(name.Identifier.ValueText),
+                _ => false,
+            };
+    }
+
+    /// <summary>
+    /// The calls whose handlers are checked: <c>Match</c>, and LanguageExt v4's other spellings of it,
+    /// <c>MatchUnsafe</c> and Prelude's <c>match</c> and <c>matchUnsafe</c>. (<c>MatchAsync</c> isn't: its
+    /// handlers can be async lambdas, which return a task of the Left.)
+    /// </summary>
+    private static bool IsMatchName(string name) =>
+        name is "Match" or "MatchUnsafe" or "match" or "matchUnsafe";
 
     /// <summary>
     /// A <c>Log…</c> method of Microsoft.Extensions.Logging, or a method the logging source generator implements:

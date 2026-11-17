@@ -2836,4 +2836,127 @@ Console.WriteLine(result);
 " + statement + "\n",
             null,
             "CS8805");
+
+    // ---- Break-squad run 3, PR I: rule accuracy ----
+
+    // BS3-FN-001: a type parameter is not a LanguageExt type, wherever the generic code is declared. Its
+    // "namespace" is the namespace of the method or class that declares it, so helpers written in a
+    // LanguageExt.* namespace had every generic task flagged.
+    [Theory]
+    [InlineData("public static T Block<T>(this Task<T> task) => task.Result;")]
+    [InlineData("public static void Join<T>(this Task<T> task) { task.Wait(); }")]
+    [InlineData("public static T Sync<T>(this ValueTask<T> task) => task.GetAwaiter().GetResult();")]
+    [InlineData("public static T First<T>(Task<T>[] tasks) => tasks[0].Result;")]
+    public Task DoesNotReportTaskOfATypeParameterDeclaredInALanguageExtNamespace(string helper) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+namespace LanguageExt.MyExtensions
+{
+    public static class TaskHelpers
+    {
+        " + helper + @"
+    }
+
+    public class Box<T>
+    {
+        public T Get(Task<T> task) => task.Result;
+    }
+}
+
+namespace LanguageExt
+{
+    public static class MoreTaskHelpers
+    {
+        public static T Unwrap<T>(Task<T> task) => task.Result;
+    }
+}");
+
+    // The same helpers still report a task of a LanguageExt type.
+    [Fact]
+    public Task ReportsTaskOfLanguageExtTypeInsideALanguageExtNamespace() =>
+        VerifyDiagnosticAsync(Usings + @"
+namespace LanguageExt.MyExtensions
+{
+    public static class TaskHelpers
+    {
+        public static Option<T> Block<T>(this Task<Option<T>> task) => task[|.Result|];
+    }
+}");
+
+    // BS3-FN-007: the callback is the same callback when it is wrapped in a delegate creation.
+    [Theory]
+    [InlineData("new Func<Task<Option<int>>, Option<int>>(done => done.Result)")]
+    [InlineData("(new Func<Task<Option<int>>, Option<int>>(done => done.Result))")]
+    [InlineData("new Func<Task<Option<int>>, Option<int>>(delegate (Task<Option<int>> done) { return done.Result; })")]
+    public Task DoesNotReportContinueWithAntecedentInsideADelegateCreation(string callback) =>
+        VerifyNoDiagnosticAsync(CollectionUsings + @"
+public class Sample
+{
+    public Task<Option<int>> Run(Task<Option<int>> task) => task.ContinueWith(" + callback + @");
+}");
+
+    // BS3-FN-009 (owner call D8.5): only the continuation gets the finished task. A lambda passed as the state
+    // object is a delegate like any other, and whoever calls it can hand it a task that hasn't finished.
+    [Fact]
+    public Task ReportsALambdaPassedAsTheContinueWithState() =>
+        VerifyDiagnosticAsync(CollectionUsings + @"
+public class Sample
+{
+    public Task<int> Run(Task<Option<int>> task) =>
+        task.ContinueWith((done, state) => 1, (Func<Task<Option<int>>, Option<int>>)(other => other[|.Result|]));
+}");
+
+    // BS3-RS-005 (owner call D8.4): the constraint walk has no depth limit. A chain of 17 type parameters is
+    // valid code, and Wait() on it is reported like Result.
+    [Fact]
+    public Task ReportsWaitThroughALongChainOfConstraints()
+    {
+        var names = Enumerable.Range(0, 17).Select(i => "T" + i).ToList();
+        var constraints = string.Concat(names.Take(16).Select((name, i) => $" where {name} : {names[i + 1]}"))
+            + " where T16 : Task<Option<int>>";
+
+        return VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public void Run<" + string.Join(", ", names) + ">(T0 input)" + constraints + @"
+    {
+        input[|.Wait()|];
+    }
+}");
+    }
+
+    // The walk visits each type parameter once. Without that, type parameters that are each constrained to all
+    // the later ones cost a path per combination: these 23 took about a second per call, 15 s here.
+    [Fact]
+    public async Task ConstraintWalkVisitsEachTypeParameterOnce()
+    {
+        const int count = 23;
+        var names = Enumerable.Range(0, count).Select(i => "T" + i).ToList();
+        var constraints = string.Concat(names.Take(count - 1).Select((name, i) => $" where {name} : {string.Join(", ", names.Skip(i + 1))}"))
+            + $" where T{count - 1} : Task<int>";
+        var source = Usings + @"
+public class Sample
+{
+    public void Run<" + string.Join(", ", names) + ">(T0 input)" + constraints + @"
+    {
+" + string.Concat(Enumerable.Repeat("        input.Wait();\n", 30)) + @"    }
+}";
+
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(new BlockingTaskWaitAnalyzer(), source);
+
+        Assert.Empty(diagnostics);
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(8), $"took {timer.Elapsed}");
+    }
+
+    // Forms on the callback's own parameter that TFP003.md lists as still flagged (post-1.0 backlog).
+    [Theory]
+    [InlineData("done => { var awaiter = done.GetAwaiter(); return awaiter[|.GetResult()|]; }")]
+    [InlineData("done => ((Task<Option<int>>)done)[|.Result|]")]
+    [InlineData("done => (done as Task<Option<int>>)[|.Result|]")]
+    public Task ReportsOtherFormsOnTheContinueWithParameter(string callback) =>
+        VerifyDiagnosticAsync(CollectionUsings + @"
+public class Sample
+{
+    public Task<Option<int>> Run(Task<Option<int>> task) => task.ContinueWith(" + callback + @");
+}");
 }

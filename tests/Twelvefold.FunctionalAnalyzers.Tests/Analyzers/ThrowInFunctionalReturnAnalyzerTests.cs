@@ -1317,4 +1317,31 @@ public class Sample
         return /** documented failure F-17 */ Left<Error, int>(Error.New(new InvalidOperationException(""f"")));
     }
 }");
+
+    // ---- Break-squad run 3, PR I: rule accuracy ----
+
+    // BS3-FN-008: an operator or conversion implemented explicitly for an interface is still an operator.
+    [Fact]
+    public async Task MessageCallsAnExplicitlyImplementedOperatorAnOperator()
+    {
+        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(
+            new ThrowInFunctionalReturnAnalyzer(),
+            Usings + @"
+public interface IOps<TSelf> where TSelf : IOps<TSelf>
+{
+    static abstract Option<int> operator +(TSelf a, TSelf b);
+    static abstract implicit operator Option<int>(TSelf a);
+}
+
+public class Sample : IOps<Sample>
+{
+    static Option<int> IOps<Sample>.operator +(Sample a, Sample b) => throw new InvalidOperationException();
+    static implicit IOps<Sample>.operator Option<int>(Sample a) => throw new InvalidOperationException();
+}");
+
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, diagnostic => Assert.Equal(
+            "Do not throw inside an operator that returns a LanguageExt type; return a failure instead",
+            diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
+    }
 }

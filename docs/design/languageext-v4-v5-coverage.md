@@ -1,6 +1,6 @@
 # LanguageExt v4 and v5: what each rule covers
 
-**Status:** proposal for owner review (2026-11-11). Nothing in `src/` changes until this is approved.
+**Status:** accepted and implemented in 1.0. This is the decision record from 2026-11-11, kept as written: "today" in it means the internal version of the rules before this package, and details such as message texts have changed since. The rule pages in `docs/rules` describe what 1.0 does.
 **Measured against:** LanguageExt.Core **4.4.9** and **5.0.0-beta-78**, by reading the public types in each assembly with `MetadataLoadContext`. No package code was executed.
 
 ## The types that matter
