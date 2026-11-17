@@ -1110,6 +1110,8 @@ namespace App {
     [InlineData("methods, lambdas, types", true)]
     [InlineData("none", false)]
     [InlineData("methods, types", false)]
+    // BS3-RS-007: "all" wins wherever it stands in the list, as in Roslyn's own formatter.
+    [InlineData("none, all", true)]
     public Task CodeFixPutsTheBraceWhereEditorConfigSays(string newLineBeforeOpenBrace, bool ownLine) =>
         VerifyCodeFixWithConfigAsync(
             Usings + Program + @"
@@ -2023,4 +2025,391 @@ public class Sample
         return Prelude.Left<Error, int>(e);
       }"),
             ("indent_size", indentSize));
+
+    // ---- Break-squad run 3, PR H: fix quality ----
+
+    // BS3-FX-006 (owner call D12): dotnet format starts Fix All from the first diagnostic it finds. When that one
+    // has no fix (here: the Left is one branch of ?:) it asks without a key, and the batch fixer then finds
+    // nothing to fix in the whole solution. This fix has one kind, so a request without a key means that kind.
+    [Fact]
+    public async Task FixAllWithoutAKeyFixesWhatHasAFix()
+    {
+        static string Source(string handler) => Usings + Program + @"
+    public Either<Error, int> Pick(Either<Error, int> result, bool flag) =>
+        result.Match(
+            Left: e => flag ? Prelude.Left<Error, int>(e) : Prelude.Right<Error, int>(0),
+            Right: value => Prelude.Right<Error, int>(value));
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>" + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}";
+
+        var changed = await FixAllVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
+            .FixAllWithoutKeyAsync(Source(" Prelude.Left<Error, int>(e)")).ConfigureAwait(true);
+
+        Assert.Equal(
+            Source(@"
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            }"),
+            changed);
+    }
+
+    // BS3-FX-007: the inserted call has to be one the rule counts. When "LogWarning" on the logger is the
+    // project's own method, the fixed code is still reported, and every further run adds another line.
+    [Theory]
+    [InlineData(@"
+    public static class AppLogging
+    {
+        public static void LogWarning(this Microsoft.Extensions.Logging.ILogger logger, string message, params object[] args) { }
+    }
+
+    public class Service
+    {
+        private readonly Microsoft.Extensions.Logging.ILogger _logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+")]
+    [InlineData(@"
+    public abstract class OwnLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public abstract System.IDisposable BeginScope<TState>(TState state);
+        public abstract bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel);
+        public abstract void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, System.Exception exception, System.Func<TState, System.Exception, string> formatter);
+        public void LogWarning(string message, params object[] args) { }
+    }
+
+    public class Service
+    {
+        private readonly OwnLogger _logger;
+
+        public Service(OwnLogger logger) => _logger = logger;
+")]
+    public Task NoCodeFixWhenLogWarningIsTheProjectsOwnMethod(string declarations) =>
+        VerifyNoFixAsync(@"using LanguageExt;
+using LanguageExt.Common;
+
+namespace App
+{" + declarations + @"
+        public Either<Error, int> Handle(Either<Error, int> result) =>
+            result.Match(
+                Left: e => [|Prelude.Left<Error, int>(e)|],
+                Right: value => Prelude.Right<Error, int>(value));
+    }
+}");
+
+    // BS3-RS-004: applied the way a host applies it, the added using is one new line. A directive made with
+    // default tokens let the host write its own line ending and re-indent the lines after it.
+    [Fact]
+    public Task AppliedFixAddsTheUsingAndLeavesTheNextLinesAlone() =>
+        FixAllVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyAppliedFixAsync(
+            Crlf(@"namespace App
+{
+  using LanguageExt;
+  using LanguageExt.Common;
+
+  /// <summary>Probe.</summary>
+  public class Sample
+  {
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public Sample(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+      result.Match(
+        Left: e =>
+        {
+          return Prelude.Left<Error, int>(e);
+        },
+        Right: value => Prelude.Right<Error, int>(value));
+  }
+}"),
+            Crlf(@"namespace App
+{
+  using LanguageExt;
+  using LanguageExt.Common;
+  using Microsoft.Extensions.Logging;
+
+  /// <summary>Probe.</summary>
+  public class Sample
+  {
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public Sample(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+      result.Match(
+        Left: e =>
+        {
+          _logger.LogWarning(""Returning Left: {Left}"", e);
+          return Prelude.Left<Error, int>(e);
+        },
+        Right: value => Prelude.Right<Error, int>(value));
+  }
+}"));
+
+    // BS3-RS-006: /** */ is a comment too (documentation-comment trivia when the parser reads doc comments).
+    [Fact]
+    public Task CodeFixKeepsDocStyleCommentInFrontOfAnExpressionBody() =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e => /** the caller retries on Left */ [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                /** the caller retries on Left */
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS3-RS-007: in a file with no usings, #define has to stay first (CS1032), and extern alias comes before
+    // every using. The new using goes behind them, and the file header stays on top.
+    [Theory]
+    [InlineData("#define AUDIT\n", "#define AUDIT\nusing Microsoft.Extensions.Logging;\n\n")]
+    [InlineData("// Copyright (c) Probe.\n#define AUDIT\n#undef AUDIT\n\n", "// Copyright (c) Probe.\n#define AUDIT\n#undef AUDIT\n\nusing Microsoft.Extensions.Logging;\n\n")]
+    public Task CodeFixAddsUsingBehindDefineDirectives(string top, string fixedTop) =>
+        VerifyCodeFixAsync(top + NoUsingsMembers, fixedTop + NoUsingsMembersFixed);
+
+    // BS3-CF-006: the header stays above extern alias, and the using goes behind it. (CS0430: the test
+    // compilation has no reference with that alias; the fix only has to add no error of its own.)
+    [Fact]
+    public Task CodeFixAddsUsingBehindExternAlias() =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyCodeFixAsync(
+            "// Copyright (c) Probe.\nextern alias Self;\n\n" + NoUsingsMembers,
+            "// Copyright (c) Probe.\nextern alias Self;\nusing Microsoft.Extensions.Logging;\n\n" + NoUsingsMembersFixed,
+            allowedCompilerDiagnostics: "CS0430");
+
+    // BS3-CF-003: where the file's usings are sorted, the new one goes to its place among them (System first
+    // unless dotnet_sort_system_directives_first says otherwise), so an import-order check stays clean.
+    private const string SortedUsingsMembers = @"
+namespace Zeta
+{
+    public class Marker { }
+}
+
+public class Sample
+{
+    private readonly Microsoft.Extensions.Logging.ILogger _logger;
+
+    public Sample(Microsoft.Extensions.Logging.ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>
+            {
+                return [|Prelude.Left<Error, int>(e)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}";
+
+    private static readonly string SortedUsingsMembersFixed = SortedUsingsMembers
+        .Replace("                return [|Prelude", "                _logger.LogWarning(\"Returning Left: {Left}\", e);\n                return [|Prelude", StringComparison.Ordinal)
+        .Replace("[|", string.Empty, StringComparison.Ordinal)
+        .Replace("|]", string.Empty, StringComparison.Ordinal);
+
+    [Fact]
+    public Task CodeFixAddsUsingAtItsSortedPlace() =>
+        VerifyCodeFixAsync(
+            "using System;\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Zeta;\n" + SortedUsingsMembers,
+            "using System;\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\nusing Zeta;\n" + SortedUsingsMembersFixed);
+
+    [Fact]
+    public Task CodeFixAddsUsingAtItsSortedPlaceWithoutSystemFirst() =>
+        VerifyCodeFixWithConfigAsync(
+            "using LanguageExt;\nusing LanguageExt.Common;\nusing System;\nusing Zeta;\n" + SortedUsingsMembers,
+            "using LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\nusing System;\nusing Zeta;\n" + SortedUsingsMembersFixed,
+            ("dotnet_sort_system_directives_first", "false"));
+
+    // The sorted place must not be inside an #if group: here it would be in front of "#endif".
+    [Fact]
+    public Task CodeFixAddsUsingAtTheEndWhenItsSortedPlaceIsInsideAConditionalGroup() =>
+        VerifyCodeFixAsync(
+            "#define EXTRA\nusing LanguageExt;\nusing LanguageExt.Common;\n#if EXTRA\nusing static System.Math;\n#endif\nusing Zeta;\n" + SortedUsingsMembers,
+            "#define EXTRA\nusing LanguageExt;\nusing LanguageExt.Common;\n#if EXTRA\nusing static System.Math;\n#endif\nusing Zeta;\nusing Microsoft.Extensions.Logging;\n" + SortedUsingsMembersFixed);
+
+    // Usings that aren't sorted get the new one at the end, as before.
+    [Fact]
+    public Task CodeFixAddsUsingAtTheEndWhenTheUsingsAreNotSorted() =>
+        VerifyCodeFixAsync(
+            "using Zeta;\nusing LanguageExt;\nusing LanguageExt.Common;\n" + SortedUsingsMembers,
+            "using Zeta;\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\n" + SortedUsingsMembersFixed);
+
+    // BS3-CF-004: with indent_style = tab, one level is indent_size columns, written with a tab for every
+    // tab_width columns and spaces for the rest. Here a level is 4 columns and a tab is 8.
+    [Fact]
+    public Task CodeFixIndentsWithTabsOfAnotherWidthThanTheIndentSize() =>
+        VerifyCodeFixWithConfigAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+	result.Match(
+	    Left: e => [|Prelude.Left<Error, int>(e)|],
+	    Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+
+    public Sample(ILogger logger) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+	result.Match(
+	    Left: e =>
+	    {
+		_logger.LogWarning(""Returning Left: {Left}"", e);
+		return Prelude.Left<Error, int>(e);
+	    },
+	    Right: value => Prelude.Right<Error, int>(value));
+}",
+            ("indent_style", "tab"),
+            ("indent_size", "4"),
+            ("tab_width", "8"));
+
+    // BS3-CF-005: without indent_size, the step comes from the lines that open a block. Continuation lines
+    // indented twice as far (here) said 8, and the block came out eight columns in.
+    [Fact]
+    public Task CodeFixTakesTheIndentStepFromBlocksNotFromContinuationLines() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+            result.Match(
+                    Left: e => [|Prelude.Left<Error, int>(e)|],
+                    Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+            result.Match(
+                    Left: e =>
+                    {
+                        _logger.LogWarning(""Returning Left: {Left}"", e);
+                        return Prelude.Left<Error, int>(e);
+                    },
+                    Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // #18 review: a line inside a string literal that ends with "{" opens no block. JSON in a raw string, indented
+    // by two, outnumbers this file's own blocks, and the step came out as 2.
+    [Fact]
+    public Task CodeFixTakesTheIndentStepFromBlocksNotFromBracesInsideAString() =>
+        VerifyCodeFixAsync(
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public const string Payload = """"""
+        {
+          ""order"": {
+            ""lines"": {
+              ""first"": {
+                ""id"": 1
+              }
+            }
+          }
+        }
+        """""";
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e => [|Prelude.Left<Error, int>(e)|],
+            Right: value => Prelude.Right<Error, int>(value));
+}",
+            Usings + @"
+public class Sample
+{
+    private readonly ILogger _logger;
+    public Sample(ILogger logger) => _logger = logger;
+    public const string Payload = """"""
+        {
+          ""order"": {
+            ""lines"": {
+              ""first"": {
+                ""id"": 1
+              }
+            }
+          }
+        }
+        """""";
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // #18 review round 2: an extern alias inside an #if group. Behind it, the using would sit inside the group
+    // and be missing in the other configuration; with the group switched off, the using would stand in front of
+    // an extern alias there (CS0439). There is no place that is right in every configuration, so no fix.
+    [Theory]
+    [InlineData("#define LEGACY\n#if LEGACY\nextern alias Self;\n#endif\n\n")]
+    [InlineData("#if LEGACY\nextern alias Self;\n#endif\n\n")]
+    // #18 review round 3: the same for a #define in a group that is switched off (CS1032 where it is on).
+    [InlineData("#if LEGACY\n#define VERBOSE\n#endif\n\n")]
+    [InlineData("#if LEGACY\n  # undef VERBOSE\n#endif\n\n")]
+    // #18 review round 4: a second alias in a switched-off group, behind one that is always there.
+    [InlineData("extern alias Self;\n#if LEGACY\nextern alias Other;\n#endif\n\n")]
+    public Task NoCodeFixWhenTheUsingWouldMeetAConditionalExternAlias(string top) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyNoFixAsync(
+            top + NoUsingsMembers,
+            null,
+            "CS0430");
+
+    // #18 review round 2: with dotnet_separate_import_directive_groups = true, usings whose first name part
+    // differs are separated by a blank line, and the new using has to keep that layout.
+    private static Task VerifyUsingGroupsAsync(string usings, string fixedUsings, string zetaNamespace = "Zeta") =>
+        VerifyCodeFixWithConfigAsync(
+            usings + SortedUsingsMembers.Replace("namespace Zeta", "namespace " + zetaNamespace, StringComparison.Ordinal),
+            fixedUsings + SortedUsingsMembersFixed.Replace("namespace Zeta", "namespace " + zetaNamespace, StringComparison.Ordinal),
+            ("dotnet_separate_import_directive_groups", "true"));
+
+    [Fact]
+    public Task CodeFixAddsUsingAsItsOwnGroupBetweenGroups() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Zeta;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\n\nusing Zeta;\n");
+
+    [Fact]
+    public Task CodeFixAddsUsingToTheGroupItBelongsTo() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Zeta;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\nusing Microsoft.Zeta;\n",
+            "Microsoft.Zeta");
+
+    [Fact]
+    public Task CodeFixAddsUsingAsItsOwnGroupAtTheEnd() =>
+        VerifyUsingGroupsAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n",
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Microsoft.Extensions.Logging;\n");
+
+    // Without the option, a blank line between usings is left where it is and the new one follows the one before it.
+    [Fact]
+    public Task CodeFixAddsUsingBehindThePreviousOneWhenGroupsAreNotAsked() =>
+        VerifyCodeFixAsync(
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Zeta;\n" + SortedUsingsMembers,
+            "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\n\nusing Zeta;\n" + SortedUsingsMembersFixed);
 }

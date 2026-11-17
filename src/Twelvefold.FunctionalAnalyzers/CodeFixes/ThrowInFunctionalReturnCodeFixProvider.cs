@@ -233,11 +233,17 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         SyntaxNode newRoot;
         if (throwStatement is not null)
         {
-            var returnKeyword = SyntaxFactory.Token(SyntaxKind.ReturnKeyword)
-                .WithTrailingTrivia(keywordComments.Count > 0 ? keywordComments : SyntaxFactory.TriviaList(SyntaxFactory.Space));
+            // The statement keeps its own semicolon, with a comment that stands in front of it, and the new
+            // keyword gets its trivia spelled out. Tokens made with SyntaxFactory.Token(kind) carry elastic trivia,
+            // and a host's clean-up pass rewrites the white space around those with its own settings (the line
+            // ending behind the statement, the indentation of the next one).
+            var returnKeyword = SyntaxFactory.Token(
+                throwStatement.GetLeadingTrivia(),
+                SyntaxKind.ReturnKeyword,
+                keywordComments.Count > 0 ? keywordComments : SyntaxFactory.TriviaList(SyntaxFactory.Space));
             newRoot = root.ReplaceNode(
                 throwStatement,
-                SyntaxFactory.ReturnStatement(replacement).WithReturnKeyword(returnKeyword).WithTriviaFrom(throwStatement));
+                SyntaxFactory.ReturnStatement(default, returnKeyword, replacement, throwStatement.SemicolonToken));
         }
         else
         {
@@ -251,8 +257,13 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         return document.WithSyntaxRoot(newRoot);
     }
 
+    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
+    /// doc comments, wherever they stand.</summary>
     private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia);
+        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     private static string? CreateFailure(
         ITypeSymbol valueType,

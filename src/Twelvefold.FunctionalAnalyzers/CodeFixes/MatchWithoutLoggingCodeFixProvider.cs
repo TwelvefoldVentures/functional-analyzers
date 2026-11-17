@@ -38,10 +38,17 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     private static readonly SyntaxAnnotation Inserted = new(nameof(MatchWithoutLoggingCodeFixProvider));
 
+    /// <summary>Marks the inserted log statement, so the edited document can be asked what its call binds to.</summary>
+    private static readonly SyntaxAnnotation LogCall = new(nameof(MatchWithoutLoggingCodeFixProvider) + "." + nameof(LogCall));
+
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.MatchWithoutLogging);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    private static readonly FixAllProvider FixAll = new OneKindFixAll(nameof(MatchWithoutLoggingCodeFixProvider));
+
+    /// <summary>The batch fixer; a request without an equivalence key gets this provider's one kind of fix
+    /// (see <see cref="OneKindFixAll"/>).</summary>
+    public override FixAllProvider GetFixAllProvider() => FixAll;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -81,7 +88,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         {
             var changed = AddLogging(context.Document, root, semanticModel, function, leftExpression, logger, layout);
             if (changed is null
-                || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false))
+                || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false)
+                || !await LogCallCountsAsLoggingAsync(changed, context.CancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
@@ -94,6 +102,21 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 context.Diagnostics);
             return;
         }
+    }
+
+    /// <summary>
+    /// True when the inserted call is one the rule counts as logging. "logger.LogWarning(…)" can bind to a method
+    /// of the project's own: an extension in the code's namespace when Microsoft.Extensions.Logging isn't
+    /// imported, or a method on its own logger type. The rule doesn't count those, so the fixed code would still
+    /// be reported, and every further run would add another line. The analyzer's own test decides.
+    /// </summary>
+    private static async Task<bool> LogCallCountsAsLoggingAsync(Document changed, CancellationToken cancellationToken)
+    {
+        var root = await changed.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        var semanticModel = await changed.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        return root?.GetAnnotatedNodes(LogCall).FirstOrDefault() is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call }
+            && semanticModel?.GetSymbolInfo(call, cancellationToken).Symbol is IMethodSymbol method
+            && Analyzers.MatchWithoutLoggingAnalyzer.IsLoggingMethod(method);
     }
 
     /// <returns>The edited document, or null when the log call can't be written for this logger.</returns>
@@ -124,7 +147,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             ? $"{loggerName}.LogWarning(\"Returning Left: {{Left}}\", {name.Text});"
             : $"{loggerName}.LogWarning(\"Returning Left\");";
         var newLine = layout.NewLine;
-        var logStatement = SyntaxFactory.ParseStatement(logCall);
+        var logStatement = SyntaxFactory.ParseStatement(logCall).WithAdditionalAnnotations(LogCall);
         if (logStatement.ContainsDiagnostics)
         {
             // A call that doesn't parse ends up as skipped text that the trivia changes below throw away, and the
@@ -146,7 +169,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             // starts on, statements one level in. No token keeps the elastic trivia SyntaxFactory gives by
             // default: a host's clean-up pass rewrites the white space around those with its own settings.
             var indent = LineIndentation(root, lambda.SpanStart);
-            var inner = indent + layout.IndentUnit;
+            var inner = layout.OneLevelDeeper(indent);
             var openBrace = layout.BraceOnNewLine
                 ? SyntaxFactory.Token(SyntaxFactory.TriviaList(SyntaxFactory.Whitespace(indent)), SyntaxKind.OpenBraceToken, SyntaxFactory.TriviaList(endOfLine))
                 : SyntaxFactory.Token(SyntaxFactory.TriviaList(), SyntaxKind.OpenBraceToken, arrowComments.Add(endOfLine));
@@ -275,8 +298,18 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// <summary>Each comment in <paramref name="trivia"/> on its own line at <paramref name="indent"/>.</summary>
     private static SyntaxTriviaList CommentLines(SyntaxTriviaList trivia, string indent, SyntaxTrivia endOfLine) =>
         SyntaxFactory.TriviaList(trivia
-            .Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia))
-            .SelectMany(comment => new[] { SyntaxFactory.Whitespace(indent), comment, endOfLine }));
+            .Where(IsComment)
+            .SelectMany(comment => comment.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+                ? new[] { SyntaxFactory.Whitespace(indent), comment } // "/// …" ends with its own line break
+                : new[] { SyntaxFactory.Whitespace(indent), comment, endOfLine }));
+
+    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
+    /// doc comments, wherever they stand.</summary>
+    private static bool IsComment(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
+        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
+        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     private static int LastIndexOfDirective(SyntaxTriviaList trivia)
     {
@@ -295,7 +328,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     {
         for (var i = trivia.Count - 1; i >= 0; i--)
         {
-            if (trivia[i].IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia[i].IsKind(SyntaxKind.MultiLineCommentTrivia))
+            if (IsComment(trivia[i]))
             {
                 return i;
             }
@@ -313,18 +346,50 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// </summary>
     private readonly struct Layout
     {
-        private Layout(string newLine, string indentUnit, bool braceOnNewLine, bool usingsInsideNamespace)
+        private readonly string _indentUnit;
+        private readonly (int IndentSize, int TabWidth)? _tabColumns;
+
+        private Layout(string newLine, string indentUnit, (int IndentSize, int TabWidth)? tabColumns, bool braceOnNewLine, bool usingsInsideNamespace, bool systemUsingsFirst, bool separateImportGroups)
         {
+            SeparateImportGroups = separateImportGroups;
             NewLine = newLine;
-            IndentUnit = indentUnit;
+            _indentUnit = indentUnit;
+            _tabColumns = tabColumns;
             BraceOnNewLine = braceOnNewLine;
             UsingsInsideNamespace = usingsInsideNamespace;
+            SystemUsingsFirst = systemUsingsFirst;
         }
 
         public string NewLine { get; }
 
-        /// <summary>One level of indentation: a tab or a run of spaces.</summary>
-        public string IndentUnit { get; }
+        /// <summary>
+        /// <paramref name="indent"/> one level deeper: a tab or a run of spaces more. With tabs whose width isn't
+        /// the indent size (<c>indent_size = 4</c>, <c>tab_width = 8</c>) a level is <c>indent_size</c> columns,
+        /// written as the formatter writes it: a tab for every <c>tab_width</c> columns, spaces for the rest.
+        /// </summary>
+        public string OneLevelDeeper(string indent)
+        {
+            if (_tabColumns is not var (indentSize, tabWidth))
+            {
+                return indent + _indentUnit;
+            }
+
+            var column = 0;
+            foreach (var character in indent)
+            {
+                column = character == '\t' ? ((column / tabWidth) + 1) * tabWidth : column + 1;
+            }
+
+            column += indentSize;
+            return new string('\t', column / tabWidth) + new string(' ', column % tabWidth);
+        }
+
+        /// <summary>False when <c>dotnet_sort_system_directives_first = false</c>.</summary>
+        public bool SystemUsingsFirst { get; }
+
+        /// <summary>True when <c>dotnet_separate_import_directive_groups = true</c>: a blank line between usings
+        /// whose first name part differs.</summary>
+        public bool SeparateImportGroups { get; }
 
         /// <summary>False when the lambda's opening brace stays on the line of the <c>=></c>.</summary>
         public bool BraceOnNewLine { get; }
@@ -342,6 +407,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         {
             var options = document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GetOptions(root.SyntaxTree);
             string? Value(string key) => options.TryGetValue(key, out var value) ? value.Trim() : null;
+            int? Size(string key) =>
+                int.TryParse(Value(key), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number is > 0 and <= MaxIndentSize
+                    ? number
+                    : null;
 
             var newLine = Value("end_of_line") switch
             {
@@ -353,14 +422,22 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
             var text = root.GetText();
             var style = Value("indent_style");
+            var size = Size("indent_size");
             string indentUnit;
+            (int IndentSize, int TabWidth)? tabColumns = null;
             if (Is(style, "tab"))
             {
+                // tab_width defaults to indent_size and indent_size to tab_width ("indent_size = tab" says so
+                // outright). Only when both are set and differ is a level something other than one tab.
                 indentUnit = "\t";
+                if (size is { } indentSize && Size("tab_width") is { } tabWidth && indentSize != tabWidth)
+                {
+                    tabColumns = (indentSize, tabWidth);
+                }
             }
-            else if (int.TryParse(Value("indent_size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size is > 0 and <= MaxIndentSize)
+            else if (size is not null)
             {
-                indentUnit = new string(' ', size);
+                indentUnit = new string(' ', size.Value);
             }
             else if (!Is(style, "space") && LineIndentation(root, position).StartsWith("\t", StringComparison.Ordinal))
             {
@@ -368,36 +445,46 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             }
             else
             {
-                indentUnit = new string(' ', DocumentIndentStep(text));
+                indentUnit = new string(' ', DocumentIndentStep(root, text));
             }
 
             // The option lists the constructs whose brace goes on a new line, or says "all" or "none". Unset
-            // means "all", the C# default.
-            var braces = Value("csharp_new_line_before_open_brace");
-            var braceOnNewLine = braces is null
-                || Is(braces, "all")
-                || braces.Split(',').Any(kind => Is(kind.Trim(), "lambdas"));
+            // means "all", the C# default, and "all" wins wherever it stands in the list ("none, all"), as in
+            // Roslyn's own formatter.
+            var braces = Value("csharp_new_line_before_open_brace")?.Split(',').Select(kind => kind.Trim()).ToList();
+            var braceOnNewLine = braces is null || braces.Any(kind => Is(kind, "all") || Is(kind, "lambdas"));
 
             // "inside_namespace" or "inside_namespace:warning".
             var placement = Value("csharp_using_directive_placement")?.Split(':')[0].Trim();
 
-            return new Layout(newLine, indentUnit, braceOnNewLine, Is(placement, "inside_namespace"));
+            return new Layout(
+                newLine,
+                indentUnit,
+                tabColumns,
+                braceOnNewLine,
+                usingsInsideNamespace: Is(placement, "inside_namespace"),
+                systemUsingsFirst: !Is(Value("dotnet_sort_system_directives_first"), "false"),
+                separateImportGroups: Is(Value("dotnet_separate_import_directive_groups"), "true"));
         }
 
         private static bool Is(string? value, string expected) => string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
-        /// The step the document's own lines are indented by: the most common increase in leading spaces from
-        /// one line to the next (the smaller one on a tie), or four when no line is indented with spaces.
+        /// The step the document's own blocks are indented by: the most common increase in leading spaces from
+        /// a line that ends with an opening brace to the line after it (the smaller one on a tie), or four when
+        /// there is none. Other increases say nothing about the step: a continuation line is often indented
+        /// further, and a preprocessor line stands in column 0 whatever surrounds it. The brace has to be a
+        /// brace token: a "{" at the end of a line inside a string literal (JSON in a raw string) opens no block.
         /// </summary>
-        private static int DocumentIndentStep(SourceText text)
+        private static int DocumentIndentStep(SyntaxNode root, SourceText text)
         {
             var steps = new Dictionary<int, int>();
             var previous = -1;
+            var previousOpensBlock = false;
             foreach (var line in text.Lines)
             {
                 var content = text.ToString(line.Span);
-                if (string.IsNullOrWhiteSpace(content))
+                if (string.IsNullOrWhiteSpace(content) || content.TrimStart().StartsWith("#", StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -409,12 +496,17 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                     continue;
                 }
 
-                if (previous >= 0 && indent > previous)
+                if (previous >= 0 && previousOpensBlock && indent > previous)
                 {
                     steps[indent - previous] = steps.TryGetValue(indent - previous, out var count) ? count + 1 : 1;
                 }
 
                 previous = indent;
+                var lastCharacter = line.Start + content.TrimEnd().Length - 1;
+                previousOpensBlock = content.TrimEnd().EndsWith("{", StringComparison.Ordinal)
+                    && root.FindToken(lastCharacter) is var token
+                    && token.IsKind(SyntaxKind.OpenBraceToken)
+                    && token.SpanStart == lastCharacter;
             }
 
             return steps.Count == 0 ? 4 : steps.OrderByDescending(step => step.Value).ThenBy(step => step.Key).First().Key;
@@ -446,20 +538,24 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return root;
         }
 
+        // Both tokens get their trivia spelled out. Tokens made with SyntaxFactory.Token(kind) carry elastic trivia,
+        // and a host's clean-up pass rewrites the white space around those with its own settings: the line ending
+        // behind the using and the indentation of the lines after it.
+        var none = SyntaxFactory.TriviaList();
         var directive = SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(LoggingNamespace))
-            .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-            .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine));
+            .WithUsingKeyword(SyntaxFactory.Token(none, SyntaxKind.UsingKeyword, SyntaxFactory.TriviaList(SyntaxFactory.Space)))
+            .WithSemicolonToken(SyntaxFactory.Token(none, SyntaxKind.SemicolonToken, SyntaxFactory.TriviaList(SyntaxFactory.EndOfLine(newLine))));
 
         if (unit.Usings.Count > 0)
         {
-            return InsertAfterUnconditionalUsing(unit, unit.Usings, directive) is { } usings ? unit.WithUsings(usings) : unit;
+            return InsertUsing(unit, unit.Usings, directive, layout) is { } usings ? unit.WithUsings(usings) : unit;
         }
 
         var inserted = unit.GetAnnotatedNodes(Inserted).FirstOrDefault();
         var namespaceWithUsings = inserted?.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault(ns => ns.Usings.Count > 0);
         if (namespaceWithUsings is not null)
         {
-            return InsertAfterUnconditionalUsing(unit, namespaceWithUsings.Usings, directive) is { } usings
+            return InsertUsing(unit, namespaceWithUsings.Usings, directive, layout) is { } usings
                 ? unit.ReplaceNode(namespaceWithUsings, namespaceWithUsings.WithUsings(usings))
                 : unit;
         }
@@ -483,11 +579,51 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
                 outerNamespace.ReplaceNode(first, separated).WithUsings(SyntaxFactory.SingletonList(directive.WithLeadingTrivia(usingLeading))));
         }
 
+        // No usings anywhere, so the using goes to the top of the file: behind what has to stand above every using
+        // (extern alias, #define, #undef) and in front of everything else. An #if group up there can hold either
+        // kind for another configuration, as an alias or #define that is on now or as text that is switched off,
+        // and no single place is then right in all of them (CS0439, CS1032, or a using that is missing). With
+        // any conditional directive above the first declaration, there is no using, and the compile check drops
+        // the logger.
+        var firstDeclaration = unit.Externs.Count > 0
+            ? unit.Externs.Last().GetLastToken().GetNextToken(includeZeroWidth: true)
+            : unit.GetFirstToken(includeZeroWidth: true);
+        if (unit.DescendantTrivia()
+            .TakeWhile(trivia => trivia.SpanStart < firstDeclaration.SpanStart)
+            .Any(trivia => trivia.GetStructure() is ConditionalDirectiveTriviaSyntax or ElseDirectiveTriviaSyntax or EndIfDirectiveTriviaSyntax))
+        {
+            return unit;
+        }
+
+        if (unit.Externs.Count > 0)
+        {
+            // "extern alias" comes before every using, and whatever stands above it (a file header) stays there.
+            // The using goes right behind the last one, with a blank line after it.
+            var next = firstDeclaration;
+            var nextLeading = next.LeadingTrivia;
+            if (nextLeading.Count == 0 || !nextLeading[0].IsKind(SyntaxKind.EndOfLineTrivia))
+            {
+                unit = unit.ReplaceToken(next, next.WithLeadingTrivia(nextLeading.Insert(0, SyntaxFactory.EndOfLine(newLine))));
+            }
+
+            return unit.WithUsings(SyntaxFactory.SingletonList(directive));
+        }
+
         // No usings anywhere: the file header stays first, then the using and a blank line. A doc comment or a
         // directive (#if, #nullable) belongs to what follows, so the header ends before the first of those.
-        var firstToken = unit.GetFirstToken(includeZeroWidth: true);
+        // #define and #undef are the exception: they have to come before any other code (CS1032), so the ones
+        // at the top of the file stay above the using.
+        var firstToken = firstDeclaration;
         var leading = firstToken.LeadingTrivia;
         var headerEnd = 0;
+        for (var i = 0; i < leading.Count && (IsDefine(leading[i]) || !IsDocCommentOrDirective(leading[i])); i++)
+        {
+            if (IsDefine(leading[i]))
+            {
+                headerEnd = i + 1;
+            }
+        }
+
         while (headerEnd < leading.Count && !IsDocCommentOrDirective(leading[headerEnd]))
         {
             headerEnd++;
@@ -503,15 +639,90 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
 
-    private static SyntaxList<UsingDirectiveSyntax>? InsertAfterUnconditionalUsing(
-        CompilationUnitSyntax unit,
-        SyntaxList<UsingDirectiveSyntax> usings,
-        UsingDirectiveSyntax directive)
-    {
-        var conditionals = unit.DescendantTrivia()
+    private static List<DirectiveTriviaSyntax> ConditionalDirectives(CompilationUnitSyntax unit) =>
+        unit.DescendantTrivia()
             .Where(trivia => trivia.IsDirective)
             .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
             .ToList();
+
+    private static bool IsDefine(SyntaxTrivia trivia) =>
+        trivia.IsKind(SyntaxKind.DefineDirectiveTrivia) || trivia.IsKind(SyntaxKind.UndefDirectiveTrivia);
+
+    /// <summary>
+    /// Where the new using goes among <paramref name="usings"/>. When the plain ones (no alias, no
+    /// <c>static</c>, no <c>global</c>) are in order and none of them is conditional, it takes its place in that
+    /// order, so an import-order check (IDE's "sort usings", <c>dotnet format</c>'s IMPORTS) stays clean.
+    /// Otherwise it goes after the last using that sits outside every <c>#if</c> group.
+    /// </summary>
+    private static SyntaxList<UsingDirectiveSyntax>? InsertUsing(
+        CompilationUnitSyntax unit,
+        SyntaxList<UsingDirectiveSyntax> usings,
+        UsingDirectiveSyntax directive,
+        Layout layout)
+    {
+        var conditionals = ConditionalDirectives(unit);
+
+        int Order(string left, string right)
+        {
+            if (layout.SystemUsingsFirst && IsSystem(left) != IsSystem(right))
+            {
+                return IsSystem(left) ? -1 : 1;
+            }
+
+            return string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var plain = usings
+            .Where(candidate => candidate is { Alias: null, Name: not null } && candidate.StaticKeyword == default && candidate.GlobalKeyword == default)
+            .ToList();
+        var sorted = plain.Count > 0
+            && plain.All(candidate => OpenConditionals(conditionals, candidate.SpanStart) == 0)
+            && plain.Zip(plain.Skip(1), (first, second) => Order(first.Name!.ToString(), second.Name!.ToString()) <= 0).All(inOrder => inOrder);
+        if (sorted)
+        {
+            // With dotnet_separate_import_directive_groups, a blank line stands between usings whose first name
+            // part differs. The new using gets one on each side where its neighbour belongs to another group.
+            var endOfLine = SyntaxFactory.EndOfLine(layout.NewLine);
+            SyntaxTriviaList BlankLine(UsingDirectiveSyntax? neighbour) =>
+                layout.SeparateImportGroups && neighbour is not null && FirstPart(neighbour.Name!.ToString()) != FirstPart(LoggingNamespace)
+                    ? SyntaxFactory.TriviaList(endOfLine)
+                    : SyntaxFactory.TriviaList();
+
+            var next = plain.FirstOrDefault(candidate => Order(LoggingNamespace, candidate.Name!.ToString()) < 0);
+            if (next is null)
+            {
+                var last = plain[plain.Count - 1];
+                return usings.Insert(usings.IndexOf(last) + 1, directive.WithLeadingTrivia(BlankLine(last).AddRange(Indentation(last))));
+            }
+
+            var index = usings.IndexOf(next);
+            if (index == 0)
+            {
+                // In front of the first using: what stands above the usings (a file header) stays on top.
+                return usings
+                    .Replace(next, next.WithLeadingTrivia(BlankLine(next).AddRange(Indentation(next))))
+                    .Insert(0, directive.WithLeadingTrivia(next.GetLeadingTrivia()));
+            }
+
+            // The new using lands in front of the next one's leading trivia. When an #if group is still open
+            // there ("#if X / using static Y; / #endif / using Z;"), that place is inside the group; the using
+            // then goes to the end, as for unsorted usings.
+            if (OpenConditionals(conditionals, next.FullSpan.Start) == 0)
+            {
+                if (!layout.SeparateImportGroups)
+                {
+                    return usings.Insert(index, directive.WithLeadingTrivia(Indentation(next)));
+                }
+
+                // The blank lines that stood in front of the next using are replaced by what the groups ask for.
+                var previous = plain.LastOrDefault(candidate => candidate.SpanStart < next.SpanStart);
+                var withoutBlankLines = next.GetLeadingTrivia().SkipWhile(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+                return usings
+                    .Replace(next, next.WithLeadingTrivia(BlankLine(next).AddRange(withoutBlankLines)))
+                    .Insert(index, directive.WithLeadingTrivia(BlankLine(previous).AddRange(Indentation(next))));
+            }
+        }
+
         for (var i = usings.Count - 1; i >= 0; i--)
         {
             if (OpenConditionals(conditionals, usings[i].SpanStart) == 0)
@@ -531,6 +742,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             EndIfDirectiveTriviaSyntax => -1,
             _ => 0,
         });
+
+    private static string FirstPart(string name) => name.Split('.')[0];
+
+    private static bool IsSystem(string name) =>
+        name == "System" || name.StartsWith("System.", StringComparison.Ordinal);
 
     private static bool IsDocCommentOrDirective(SyntaxTrivia trivia) =>
         trivia.IsDirective
