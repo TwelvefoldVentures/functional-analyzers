@@ -41,7 +41,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.BlockingTaskWait);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    private static readonly FixAllProvider FixAll = new OneKindFixAll(nameof(BlockingTaskWaitCodeFixProvider));
+
+    /// <summary>The batch fixer; a request without an equivalence key gets this provider's one kind of fix
+    /// (see <see cref="OneKindFixAll"/>).</summary>
+    public override FixAllProvider GetFixAllProvider() => FixAll;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {

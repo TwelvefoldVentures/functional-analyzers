@@ -2023,4 +2023,36 @@ public class Sample
         return Prelude.Left<Error, int>(e);
       }"),
             ("indent_size", indentSize));
+
+    // ---- Break-squad run 3, PR H: fix quality ----
+
+    // BS3-FX-006 (owner call D12): dotnet format starts Fix All from the first diagnostic it finds. When that one
+    // has no fix (here: the Left is one branch of ?:) it asks without a key, and the batch fixer then finds
+    // nothing to fix in the whole solution. This fix has one kind, so a request without a key means that kind.
+    [Fact]
+    public async Task FixAllWithoutAKeyFixesWhatHasAFix()
+    {
+        static string Source(string handler) => Usings + Program + @"
+    public Either<Error, int> Pick(Either<Error, int> result, bool flag) =>
+        result.Match(
+            Left: e => flag ? Prelude.Left<Error, int>(e) : Prelude.Right<Error, int>(0),
+            Right: value => Prelude.Right<Error, int>(value));
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: e =>" + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}";
+
+        var changed = await FixAllVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>
+            .FixAllWithoutKeyAsync(Source(" Prelude.Left<Error, int>(e)")).ConfigureAwait(true);
+
+        Assert.Equal(
+            Source(@"
+            {
+                _logger.LogWarning(""Returning Left: {Left}"", e);
+                return Prelude.Left<Error, int>(e);
+            }"),
+            changed);
+    }
 }

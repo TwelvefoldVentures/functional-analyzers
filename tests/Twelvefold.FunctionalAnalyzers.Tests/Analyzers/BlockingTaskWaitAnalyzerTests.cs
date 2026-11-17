@@ -2693,4 +2693,30 @@ public static class Extra { }
         return AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyCodeFixAsync(
             Source("input[|.Result|]"), Source("await input"), allowedCompilerDiagnostics: "CS8805");
     }
+
+    // ---- Break-squad run 3, PR H: fix quality ----
+
+    // BS3-FX-006 (owner call D12): dotnet format starts Fix All from the first diagnostic it finds. When that one
+    // has no fix (here: a synchronous member) it asks without a key, and the batch fixer then finds nothing to
+    // fix in the whole solution. This fix has one kind, so a request without a key means that kind.
+    [Fact]
+    public async Task FixAllWithoutAKeyFixesWhatHasAFix()
+    {
+        static string Source(string read) => Usings + @"
+public class Sample
+{
+    public Option<int> Get(Task<Option<int>> task) => task.Result;
+
+    public async Task<Option<int>> GetAsync(Task<Option<int>> task)
+    {
+        await Task.Yield();
+        return " + read + @";
+    }
+}";
+
+        var changed = await FixAllVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>
+            .FixAllWithoutKeyAsync(Source("task.Result")).ConfigureAwait(true);
+
+        Assert.Equal(Source("await task"), changed);
+    }
 }
