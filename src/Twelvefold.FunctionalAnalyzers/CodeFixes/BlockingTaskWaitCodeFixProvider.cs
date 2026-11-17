@@ -207,9 +207,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// result is a <c>Task&lt;Task&gt;</c> or <c>Task&lt;Task&lt;T&gt;&gt;</c>: <c>Task.Factory.StartNew(async …)</c>,
     /// <c>task.ContinueWith(async …)</c>, <c>new Task&lt;Task&gt;(async …)</c>. The callee can't await the lambda's
     /// task; it wraps it. Awaiting the outer task waits until the lambda returns, which while it blocks is when
-    /// it has finished, and with an await is at that await. <c>.Unwrap()</c> on the call hands the inner task on,
-    /// so the fix stays there. A lambda whose task goes anywhere else (<c>items.Select(async …)</c>) isn't
-    /// judged: it looks the same whether the tasks are awaited later or not.
+    /// it has finished, and with an await is at that await. The fix stays where the inner task is handed on
+    /// (see <see cref="InnerTaskIsHandedOn"/>). A lambda whose task goes anywhere else
+    /// (<c>items.Select(async …)</c>) isn't judged: it looks the same whether the tasks are awaited later or not.
     /// </summary>
     private static bool CalleeDropsTheTask(SyntaxNode blockingCall, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
@@ -236,8 +236,35 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        return call.Syntax.Parent is not MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Unwrap" } unwrap
-            || unwrap.Expression != call.Syntax;
+        return !InnerTaskIsHandedOn(call);
+    }
+
+    /// <summary>
+    /// True when the <c>Task&lt;Task&gt;</c> goes straight into <c>TaskExtensions.Unwrap</c> (as an extension
+    /// call or a static one) or is awaited twice (<c>await await Task.Factory.StartNew(async …)</c>): both wait
+    /// for the lambda's own task. Another method that happens to be called Unwrap says nothing about that.
+    /// </summary>
+    private static bool InnerTaskIsHandedOn(IOperation call)
+    {
+        var user = UserOf(call);
+        if (user is IArgumentOperation { Parent: IInvocationOperation { TargetMethod: { Name: "Unwrap" } method } })
+        {
+            return method.ContainingType?.ToDisplayString() == "System.Threading.Tasks.TaskExtensions";
+        }
+
+        return user is IAwaitOperation && UserOf(user) is IAwaitOperation;
+    }
+
+    /// <summary>The operation that uses <paramref name="operation"/>'s value, past parentheses and conversions.</summary>
+    private static IOperation? UserOf(IOperation operation)
+    {
+        var parent = operation.Parent;
+        while (parent is IParenthesizedOperation or IConversionOperation)
+        {
+            parent = parent.Parent;
+        }
+
+        return parent;
     }
 
     /// <summary>Task, Task&lt;T&gt;, ValueTask or ValueTask&lt;T&gt;.</summary>
@@ -359,7 +386,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// <para>
     /// Two scopes are bound to their thread the same way and count here too: a <c>TransactionScope</c> created
     /// without <c>TransactionScopeAsyncFlowOption.Enabled</c>, and <c>ExecutionContext.SuppressFlow()</c>. Both
-    /// throw InvalidOperationException when disposed on another thread.
+    /// throw InvalidOperationException when disposed on another thread. Ending a suppressed flow counts on its
+    /// own, like a lock release (<c>ExecutionContext.RestoreFlow()</c>, <c>Undo()</c> or <c>Dispose()</c> on the
+    /// <c>AsyncFlowControl</c>): a caller may have suppressed it.
     /// </para>
     /// </summary>
     private static bool UsesThreadAffineLock(IReadOnlyList<SyntaxNode> memberNodes, SemanticModel semanticModel, CancellationToken cancellationToken) =>
@@ -419,8 +448,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             case "System.Threading.MutexAcl":
                 return name == "Create" && (arguments.IsDefault || OwnsMutexFromTheStart(arguments));
             case "System.Threading.ExecutionContext":
-                // The AsyncFlowControl it returns must be undone on the thread that suppressed the flow.
-                return name == "SuppressFlow";
+                // The AsyncFlowControl that SuppressFlow returns must be undone on the thread that suppressed the
+                // flow, and RestoreFlow throws on a thread whose flow isn't suppressed.
+                return name is "SuppressFlow" or "RestoreFlow";
+            case "System.Threading.AsyncFlowControl":
+                return name is "Undo" or "Dispose";
             default:
                 return false;
         }

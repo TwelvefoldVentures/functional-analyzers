@@ -2179,6 +2179,25 @@ public class Sample
     }
 }");
 
+    // #17 review: ending a suppressed flow counts on its own, like releasing a lock. A caller may have suppressed
+    // it, and after an await the member would end it on another thread.
+    [Theory]
+    [InlineData("flow.Undo();")]
+    [InlineData("flow.Dispose();")]
+    [InlineData("ExecutionContext.RestoreFlow();")]
+    [InlineData("Action restore = ExecutionContext.RestoreFlow; restore();")]
+    public Task NoCodeFixInMemberThatEndsASuppressedFlow(string end) =>
+        VerifyNoFixAsync(ThreadingUsings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Option<int>> input, AsyncFlowControl flow)
+    {
+        var value = input[|.Result|];
+        " + end + @"
+        return value.IfNone(0);
+    }
+}");
+
     // A scope created with TransactionScopeAsyncFlowOption.Enabled follows the async flow and can be disposed
     // after an await.
     [Theory]
@@ -2227,8 +2246,39 @@ public class Sample
 
     private const string LinqUsings = "using System.Linq;\n" + CollectionUsings;
 
-    // Task.Run unwraps the lambda's task, Unwrap() hands it on, and Task.WhenAll waits for each one.
+    // #17 review: only TaskExtensions.Unwrap hands the inner task on. Another method of that name says nothing.
+    [Fact]
+    public Task NoCodeFixWhenAnotherMethodNamedUnwrapFollowsTheCall() =>
+        VerifyNoFixAsync(LinqUsings + @"
+public static class Tasks
+{
+    public static Task Unwrap(this Task<Task> task, bool log) => task;
+}
+
+public class Sample
+{
+    private static Task<Option<int>> Load(int x) => Task.FromResult<Option<int>>(x);
+
+    public async Task<int> SumAsync()
+    {
+        var total = 0;
+        await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); }).Unwrap(false);
+        return total;
+    }
+}");
+
+    // Task.Run unwraps the lambda's task, Unwrap() hands it on (however it is written), a second await waits for
+    // it, and Task.WhenAll waits for each one.
     [Theory]
+    [InlineData(
+        "await (Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); })).Unwrap();",
+        "await (Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); })).Unwrap();")]
+    [InlineData(
+        "await System.Threading.Tasks.TaskExtensions.Unwrap(Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); }));",
+        "await System.Threading.Tasks.TaskExtensions.Unwrap(Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); }));")]
+    [InlineData(
+        "await await Task.Factory.StartNew(async () => { total += Load(1)[|.Result|].IfNone(0); });",
+        "await await Task.Factory.StartNew(async () => { total += (await Load(1)).IfNone(0); });")]
     [InlineData(
         "await Task.Run(async () => { total += Load(1)[|.Result|].IfNone(0); });",
         "await Task.Run(async () => { total += (await Load(1)).IfNone(0); });")]
@@ -2543,6 +2593,17 @@ public class Sample
     [Fact]
     public void SuppressedFlowMustBeRestoredOnItsOwnThread() =>
         Assert.IsType<InvalidOperationException>(DisposeOnAnotherThread(() => ExecutionContext.SuppressFlow()));
+
+    [Fact]
+    public void RestoringAFlowThatThisThreadDidNotSuppressThrows()
+    {
+        Exception? thrown = null;
+        var other = new Thread(() => thrown = Record.Exception(ExecutionContext.RestoreFlow));
+        other.Start();
+        other.Join();
+
+        Assert.IsType<InvalidOperationException>(thrown);
+    }
 
     [Fact]
     public async Task AwaitingStartNewWithAnAsyncLambdaWaitsForTheOuterTaskOnly()

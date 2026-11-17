@@ -331,13 +331,13 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         public bool UsingsInsideNamespace { get; }
 
-        /// <param name="position">A position on the line the edit starts on, for the tabs-or-spaces fallback.</param>
         /// <summary>
         /// The largest <c>indent_size</c> that is taken as written. The value is the user's text and becomes a
         /// string of that many spaces, so it needs a bound; anything above it is treated as not set.
         /// </summary>
         private const int MaxIndentSize = 64;
 
+        /// <param name="position">A position on the line the edit starts on, for the tabs-or-spaces fallback.</param>
         public static Layout Read(Document document, SyntaxNode root, int position)
         {
             var options = document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GetOptions(root.SyntaxTree);
