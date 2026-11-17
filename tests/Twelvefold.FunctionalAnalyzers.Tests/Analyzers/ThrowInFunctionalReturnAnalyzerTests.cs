@@ -1219,4 +1219,25 @@ public class Sample
             ;
 #pragma warning restore CS0168
 }");
+
+    // #17 review round 2: in top-level statements the whole file counts. A block that is switched off behind
+    // the statements hangs on the type that follows them.
+    [Fact]
+    public Task NoCodeFixInTopLevelStatementsOfAFileWithAConditionalDirective() =>
+        AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyNoFixAsync(
+            Usings + @"
+Console.WriteLine(Run(1));
+
+Either<Error, int> Run(int x)
+{
+    [|throw new ArgumentOutOfRangeException(nameof(x));|]
+}
+#if AUDIT
+Console.WriteLine(2);
+#endif
+
+public static class Extra { }
+",
+            null,
+            "CS8805");
 }

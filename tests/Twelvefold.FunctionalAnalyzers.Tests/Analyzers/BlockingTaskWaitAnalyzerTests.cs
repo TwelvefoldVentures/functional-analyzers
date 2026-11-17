@@ -2658,4 +2658,39 @@ public class Sample
 
         Assert.False(heldOnOtherThread);
     }
+
+    // #17 review round 2: top-level statements have no closing brace, so a block that is switched off behind them
+    // hangs on whatever comes next (a type, or the end of the file). The whole file counts there.
+    [Theory]
+    [InlineData("#if AUDIT\nConsole.WriteLine(1);\n#endif\n", "")]
+    [InlineData("", "#if AUDIT\nConsole.WriteLine(2);\n#endif\n")]
+    [InlineData("", "#if AUDIT\nConsole.WriteLine(2);\n#endif\npublic static class Extra { }\n")]
+    [InlineData("", "public static class Extra\n{\n#if AUDIT\n    public static int Count;\n#endif\n}\n")]
+    public Task NoCodeFixInTopLevelStatementsOfAFileWithAConditionalDirective(string before, string after) =>
+        AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyNoFixAsync(
+            "using System;\n" + Usings + before + @"await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+var result = input[|.Result|];
+Console.WriteLine(result);
+" + after,
+            null,
+            "CS8805");
+
+    [Fact]
+    public Task CodeFixInTopLevelStatementsOfAFileWithOtherDirectives()
+    {
+        static string Source(string read) => "using System;\n" + Usings + @"#pragma warning disable CS0168
+await Task.Yield();
+Task<Option<int>> input = Task.FromResult(Option<int>.None);
+#region read
+var result = " + read + @";
+#endregion
+Console.WriteLine(result);
+
+public static class Extra { }
+";
+
+        return AnalyzerVerifier<BlockingTaskWaitAnalyzer, BlockingTaskWaitCodeFixProvider>.VerifyCodeFixAsync(
+            Source("input[|.Result|]"), Source("await input"), allowedCompilerDiagnostics: "CS8805");
+    }
 }

@@ -58,11 +58,15 @@ internal static class Directives
 
     /// <summary>
     /// True when the member around <paramref name="node"/> (the method, constructor, property or field
-    /// declaration with its lambdas and local functions; for top-level statements the file without the types
-    /// declared in it) contains an <c>#if</c>, <c>#elif</c>, <c>#else</c> or <c>#endif</c>. Such a member has
-    /// code the fix can't see: a catch or a lock in a branch that is inactive while the fix runs is only text.
-    /// Directives in front of the member (an <c>#endif</c> that closes a block around the member before it) don't
-    /// count, and other members aren't read.
+    /// declaration with its lambdas and local functions) contains an <c>#if</c>, <c>#elif</c>, <c>#else</c> or
+    /// <c>#endif</c>. Such a member has code the fix can't see: a catch or a lock in a branch that is inactive
+    /// while the fix runs is only text. Directives in front of the member (an <c>#endif</c> that closes a block
+    /// around the member before it) don't count, and other members aren't read.
+    /// <para>
+    /// For top-level statements the whole file counts, with the types declared in it. The statements have no
+    /// closing brace, so a block that is switched off behind them is trivia of whatever comes next, a type or
+    /// the end of the file, and can't be told from a block around that type.
+    /// </para>
     /// </summary>
     public static bool ConditionalInMemberAround(SyntaxNode node)
     {
@@ -74,7 +78,12 @@ internal static class Directives
             return false;
         }
 
-        var start = member is CompilationUnitSyntax ? member.FullSpan.Start : member.SpanStart;
+        if (member is CompilationUnitSyntax)
+        {
+            return member.DescendantTrivia().Any(IsConditional);
+        }
+
+        var start = member.SpanStart;
         return member
             .DescendantTrivia(child => child == member || child is not BaseTypeDeclarationSyntax)
             .Any(trivia => trivia.SpanStart >= start && IsConditional(trivia));
