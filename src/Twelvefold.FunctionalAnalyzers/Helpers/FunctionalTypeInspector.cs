@@ -50,7 +50,11 @@ internal static class FunctionalTypeInspector
     /// <summary>True for any type declared in the LanguageExt namespace or below.</summary>
     public static bool IsAnyLanguageExtType(ITypeSymbol? type)
     {
-        return IsInLanguageExtNamespaceOrBelow(UnwrapNullable(type));
+        // A type parameter's containing namespace is that of the method or class that declares it, so "T" in a
+        // helper written in namespace LanguageExt.Something would pass the test below. It is never a LanguageExt
+        // type, whatever its constraints: like a class derived from one, it is only known by its own name.
+        var unwrapped = UnwrapNullable(type);
+        return unwrapped is not ITypeParameterSymbol && IsInLanguageExtNamespaceOrBelow(unwrapped);
     }
 
     /// <summary>A functional type, or a Task/ValueTask of one.</summary>

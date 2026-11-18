@@ -31,8 +31,6 @@ namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
 {
-    private const int MaxConstraintDepth = 16;
-
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
         ImmutableArray.Create(DiagnosticDescriptors.BlockingTaskWait);
 
@@ -174,13 +172,16 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
     /// (a Task subclass), or for a type parameter one of its constraints (<c>T : Task&lt;Option&lt;int&gt;&gt;</c>,
     /// also through <c>U : T</c>).
     /// </summary>
-    private static bool IsLanguageExtTask(ITypeSymbol? type, int depth = 0)
+    private static bool IsLanguageExtTask(ITypeSymbol? type, HashSet<ITypeParameterSymbol>? visited = null)
     {
         if (type is ITypeParameterSymbol typeParameter)
         {
-            // The limit only matters in code that doesn't compile, where constraints can form a circle.
-            return depth < MaxConstraintDepth
-                && typeParameter.ConstraintTypes.Any(constraint => IsLanguageExtTask(constraint, depth + 1));
+            // Each type parameter is looked at once. That ends a circle of constraints (code that doesn't
+            // compile), and it keeps the walk linear where type parameters are constrained to each other in
+            // many ways: without it every path through them is walked, for every call.
+            visited ??= new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+            return visited.Add(typeParameter)
+                && typeParameter.ConstraintTypes.Any(constraint => IsLanguageExtTask(constraint, visited));
         }
 
         for (; type is not null; type = type.BaseType)
@@ -410,15 +411,18 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
+        // Up from the lambda to the argument it ends up in: through parentheses, casts and a delegate creation
+        // ("new Func<Task<T>, T>(done => done.Result)"). The argument has to be the continuation, the first
+        // parameter of every ContinueWith overload. A lambda passed as the state object is a delegate like any
+        // other: whoever calls it can hand it a task that hasn't finished.
         var lambda = lambdaSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken);
-        var argument = lambda?.Parent;
-        while (argument is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        var operation = lambda is null || lambda.SyntaxTree != semanticModel.SyntaxTree ? null : semanticModel.GetOperation(lambda, cancellationToken);
+        while (operation is IAnonymousFunctionOperation or IDelegateCreationOperation or IConversionOperation or IParenthesizedOperation)
         {
-            argument = argument.Parent;
+            operation = operation.Parent;
         }
 
-        return argument is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation }
-            && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol { Name: "ContinueWith" } continueWith
+        return operation is IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation { TargetMethod: { Name: "ContinueWith" } continueWith } }
             && continueWith.ContainingType is { Name: "Task" } task
             && task.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
     }

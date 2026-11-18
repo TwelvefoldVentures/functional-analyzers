@@ -2412,4 +2412,208 @@ public class Sample
         VerifyCodeFixAsync(
             "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\n\nusing Zeta;\n" + SortedUsingsMembers,
             "using System;\n\nusing LanguageExt;\nusing LanguageExt.Common;\nusing Microsoft.Extensions.Logging;\n\nusing Zeta;\n" + SortedUsingsMembersFixed);
+
+    // ---- Break-squad run 3, PR I: rule accuracy ----
+
+    // BS3-FN-002 (owner call D8.1): a comment counts for the innermost handler it sits in. One written for the
+    // handler of a nested Match says nothing about the handler around it.
+    [Theory]
+    [InlineData(@"var inner = other.Match(
+                    // TFP002: PaymentService logs this inner failure.
+                    Left: e => Prelude.Left<Error, int>(e),
+                    Right: value => Prelude.Right<Error, int>(value));")]
+    [InlineData(@"var inner = other.Match(
+                    Left: e =>
+                    {
+                        // TFP002: PaymentService logs this inner failure.
+                        return Prelude.Left<Error, int>(e);
+                    },
+                    Right: value => Prelude.Right<Error, int>(value));")]
+    public Task ReportsOuterHandlerWhenTheCommentBelongsToANestedHandler(string nested) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int> other)
+        => result.Match(
+            Left: outer =>
+            {
+                " + nested + @"
+                return [|Prelude.Left<Error, int>(outer)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // The outer handler's own comment still counts for it, and not for the handler nested in it.
+    [Fact]
+    public Task ReportsNestedHandlerWhenTheCommentBelongsToTheOuterHandler() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int> other)
+        => result.Match(
+            Left: outer =>
+            {
+                // TFP002: the caller logs the outer failure.
+                var inner = other.Match(
+                    Left: e => [|Prelude.Left<Error, int>(e)|],
+                    Right: value => Prelude.Right<Error, int>(value));
+                return Prelude.Left<Error, int>(outer);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A log call is different: one that runs inside the handler counts for it, also from a nested handler.
+    [Fact]
+    public Task DoesNotReportOuterHandlerWhenANestedHandlerLogs() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int> other, ILogger logger)
+        => result.Match(
+            Left: outer =>
+            {
+                var inner = other.Match(
+                    Left: e =>
+                    {
+                        logger.LogWarning(""inner failed: {Error}"", e);
+                        return Prelude.Left<Error, int>(e);
+                    },
+                    Right: value => Prelude.Right<Error, int>(value));
+                return Prelude.Left<Error, int>(outer);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS3-FN-005 (owner call D8.2): the value of an assignment is what was assigned, so a Left returned through
+    // "=" or "??=" is returned like one behind "??".
+    [Theory]
+    [InlineData("left => last = [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData("left => (last = [|Prelude.Left<Error, int>(left)|])")]
+    [InlineData("left => { return last = [|Prelude.Left<Error, int>(left)|]; }")]
+    [InlineData("left => cached ??= [|Prelude.Left<Error, int>(left)|]")]
+    public Task ReportsLeftReturnedThroughAnAssignment(string handler) =>
+        VerifyDiagnosticAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int> last, Either<Error, int>? cached)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // The Left is the right-hand side of something, not the whole returned value, so there is no fix (as for ??).
+    [Theory]
+    [InlineData("left => last = [|Prelude.Left<Error, int>(left)|]")]
+    [InlineData("left => cached ??= [|Prelude.Left<Error, int>(left)|]")]
+    public Task NoCodeFixWhenLeftIsReturnedThroughAnAssignment(string handler) =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Either<Error, int> last, Either<Error, int>? cached, ILogger logger)
+        => result.Match(
+            Left: " + handler + @",
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // BS3-FN-006: "///" is a comment where the parser doesn't read doc comments and documentation trivia where
+    // it does (GenerateDocumentationFile). The same source has to give the same answer in both.
+    [Fact]
+    public Task DoesNotReportWhenAcknowledgedWithThreeSlashes() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Right: value => Prelude.Right<Error, int>(value),
+            /// TFP002: logged by the caller.
+            Left: e => Prelude.Left<Error, int>(e));
+}");
+
+#if LANGUAGEEXT_V4
+    // BS3-FN-004 (owner call D8.3): LanguageExt v4's other spellings of the same call. v5 has none of them for Either.
+    [Theory]
+    [InlineData("Prelude.match(result, Right: value => Prelude.Right<Error, int>(value), Left: e => [|Prelude.Left<Error, int>(e)|])")]
+    [InlineData("result.MatchUnsafe(Right: value => Prelude.Right<Error, int>(value), Left: e => [|Prelude.Left<Error, int>(e)|])")]
+    [InlineData("Prelude.matchUnsafe(maybe, Some: value => Prelude.Right<Error, int>(value), None: () => [|Prelude.Left<Error, int>(Error.New(\"none\"))|])")]
+    public Task ReportsTheOtherSpellingsOfMatch(string call) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result, Option<int> maybe) => " + call + @";
+}");
+
+    [Theory]
+    [InlineData("Prelude.match(result, Right: value => Prelude.Right<Error, int>(value), Left: e =>", ")")]
+    [InlineData("result.MatchUnsafe(Right: value => Prelude.Right<Error, int>(value), Left: e =>", ")")]
+    public Task CodeFixLogsInTheOtherSpellingsOfMatch(string start, string end) =>
+        VerifyCodeFixAsync(
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        " + start + " [|Prelude.Left<Error, int>(e)|]" + end + @";
+}",
+            Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        " + start + @"
+        {
+            _logger.LogWarning(""Returning Left: {Left}"", e);
+            return Prelude.Left<Error, int>(e);
+        }" + end + @";
+}");
+#endif
+
+    // BS3-UX-001 (owner call D13): the comment has to stand on its own line directly in front of the argument.
+    // These placements are reported, and TFP002.md names them.
+    [Theory]
+    [InlineData(@"
+        // TFP002: logged by the caller.
+        return result.Match(Left: e => [|Prelude.Left<Error, int>(e)|], Right: value => Prelude.Right<Error, int>(value));")]
+    [InlineData(@"
+        return result.Match(
+            // TFP002: logged by the caller.
+            Right: value => Prelude.Right<Error, int>(value), Left: e => [|Prelude.Left<Error, int>(e)|]);")]
+    [InlineData(@"
+        return result.Match(Right: value => Prelude.Right<Error, int>(value), Left: // TFP002: logged by the caller.
+            e => [|Prelude.Left<Error, int>(e)|]);")]
+    public Task ReportsWhenTheCommentIsNotDirectlyInFrontOfTheArgument(string body) =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result)
+    {" + body + @"
+    }
+}");
+
+    // #19 review: Match has overloads that take Action handlers. A handler bound to one returns nothing, so it
+    // returns no Left: "e => State = Left(e)" stores the failure, and that is not what this rule is about.
+    [Theory]
+    [InlineData("e => State = Prelude.Left<Error, int>(e)")]
+    [InlineData("e => { State = Prelude.Left<Error, int>(e); }")]
+    [InlineData("e => Prelude.Left<Error, int>(e)")]
+    public Task DoesNotReportAHandlerThatReturnsNothing(string handler) =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> State { get; set; }
+
+    public int Value { get; set; }
+
+    public void Handle(Either<Error, int> result)
+    {
+        result.Match(
+            Right: value => { Value = value; },
+            Left: " + handler + @");
+    }
+}");
+
+    // Prelude.match for Option exists in LanguageExt v4 and v5, so this spelling is checked on both.
+    [Fact]
+    public Task ReportsPreludeMatchOnOption() =>
+        VerifyDiagnosticAsync(Usings + @"
+public class Sample
+{
+    public Either<Error, int> Handle(Option<int> maybe) =>
+        Prelude.match(maybe, Some: value => Prelude.Right<Error, int>(value), None: () => [|Prelude.Left<Error, int>(Error.New(""none""))|]);
+}");
 }

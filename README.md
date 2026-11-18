@@ -69,7 +69,7 @@ cart.Match(
     Right: c => Right<Error, Order>(_orders.Create(c)));
 ```
 
-If the failure is logged somewhere else, say so with a `// TFP002: …` comment in the lambda or on the line above its argument.
+If the failure is logged somewhere else, say so with a `// TFP002: …` comment in the lambda, or on its own line directly in front of the argument (the argument has to start the next line).
 
 ### TFP003: await, don't block
 
@@ -132,6 +132,9 @@ A: No. Without LanguageExt there is nothing for TFP001–003 to match, so they s
 **Q: Why doesn't TFP001 offer a fix for my `Either<MyError, T>`?**
 A: The fix would have to guess how to build `MyError` from an exception, and it would guess wrong more often than right. The diagnostic still reports, so you write the `Left` yourself.
 
+**Q: I ran `dotnet format` and it changed my code. Why?**
+A: TFP001, TFP002 and TFP003 are warnings with code fixes, and a plain `dotnet format` applies the fixes of every warning it finds, as it does for formatting rules. It will turn a `throw` into a returned `Left`, insert a `LogWarning` call and replace a blocking call with `await`, also in the places where a rule page tells you to look first. For the same reason `dotnet format --verify-no-changes` fails while these warnings are in the code. To format without applying them, run `dotnet format --exclude-diagnostics TFP001 TFP002 TFP003`, or only `dotnet format whitespace` and `dotnet format style`. To apply one rule's fixes on purpose, run `dotnet format analyzers --diagnostics TFP003`.
+
 **Q: `dotnet format` left some TFP001 warnings unfixed. Why?**
 A: It applies one kind of TFP001 fix per run (Left or Fin), so run it again for the other. It never applies the `Option` fix, which drops the exception: apply that one in your editor, where you see what it does. A run that starts from a `throw` without a fix changes nothing for TFP001. See [TFP001](docs/rules/TFP001.md#with-dotnet-format). For TFP002 and TFP003 a run fixes everything that has a fix.
 
@@ -143,7 +146,7 @@ A: No. It only covers tasks of LanguageExt types. Keep VSTHRD002 or a similar an
 
 ## Build from source
 
-You need the .NET 10 SDK. Add the .NET 11 SDK to run the net11.0 tests.
+You need the .NET 10 SDK, version 10.0.400 or later (`global.json` asks for it). Add the .NET 11 SDK to run the net11.0 tests.
 
 ```bash
 dotnet test -c Release                                  # LanguageExt v4, .NET 10
