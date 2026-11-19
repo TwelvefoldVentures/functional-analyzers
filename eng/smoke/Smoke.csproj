@@ -12,6 +12,18 @@
     <PackageReference Include="LanguageExt.Core" Version="$(SmokeLanguageExtVersion)" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
   </ItemGroup>
+  <!-- The compiler floor leg: eng/smoke.sh builds once more with the oldest Roslyn the package supports
+       (SmokeCompilerVersion) and points CscToolPath at a script that runs that version's csc.dll, so an
+       analyzer built against a newer Roslyn reports CS9057 and its rules stop firing. The SDK's own Csc
+       task can't start a .dll, and it overrides the compiler package's props. C# 13 is the newest
+       language version Roslyn 4.12 knows. -->
+  <PropertyGroup Condition="'$(SmokeCompilerVersion)' != ''">
+    <LangVersion>13</LangVersion>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SmokeCompilerVersion)' != ''">
+    <PackageDownload Include="Microsoft.Net.Compilers.Toolset" Version="[$(SmokeCompilerVersion)]" />
+  </ItemGroup>
   <ItemGroup Condition="'$(EnableTft001)' == 'true'">
     <GlobalAnalyzerConfigFiles Include="tft001-on.globalconfig" />
   </ItemGroup>
