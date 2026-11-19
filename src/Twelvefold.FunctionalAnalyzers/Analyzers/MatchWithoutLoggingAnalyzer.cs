@@ -221,11 +221,14 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// True when the lambda initializes a local (<c>Action log = () => …;</c>) that the handler then calls:
-    /// <c>log()</c>, <c>log.Invoke()</c> or <c>log?.Invoke()</c>, where that call itself runs with the handler (not
-    /// inside another stored lambda that is never called). Only the local's own initializer is followed, not a
-    /// later assignment or a copy.
+    /// True when the lambda initializes a local (<c>Action log = () => …;</c>) that the handler then calls
+    /// (<c>log()</c>, <c>log.Invoke()</c>, <c>log?.Invoke()</c>) or passes to a call (<c>Retry(log)</c>), where that
+    /// use itself runs with the handler, not inside another stored lambda that is never called. Only the local's
+    /// own initializer is followed, not a later assignment or a copy.
     /// </summary>
+    /// <param name="visited">The stored lambdas on the current path. A lambda that is reached again through its
+    /// own uses (one that calls itself: code that doesn't compile, but is analyzed while it is typed) ends that
+    /// path; a lambda reached again on another path is checked again.</param>
     private static bool IsStoredAndCalled(
         AnonymousFunctionExpressionSyntax lambda,
         AnonymousFunctionExpressionSyntax function,
@@ -233,26 +236,46 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         HashSet<SyntaxNode> visited,
         CancellationToken cancellationToken)
     {
-        if (!visited.Add(lambda)
-            || OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
-            || semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol local)
+        if (OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+            || semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol local
+            || !visited.Add(lambda))
         {
             return false;
         }
 
-        return function.Body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation =>
-            invocation.Expression switch
-            {
-                IdentifierNameSyntax name => IsLocal(name),
-                MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke", Expression: IdentifierNameSyntax name } => IsLocal(name),
-                MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } binding =>
-                    binding.Parent?.Parent is ConditionalAccessExpressionSyntax { Expression: IdentifierNameSyntax name } && IsLocal(name),
-                _ => false,
-            }
-            && RunsWithHandler(invocation, function, semanticModel, visited, cancellationToken));
+        try
+        {
+            return function.Body.DescendantNodes()
+                .OfType<IdentifierNameSyntax>()
+                .Where(name => name.Identifier.ValueText == local.Name)
+                .Select(UseThatRuns)
+                .Any(use => use is not null
+                    && SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(use.Value.Name, cancellationToken).Symbol, local)
+                    && RunsWithHandler(use.Value.Node, function, semanticModel, visited, cancellationToken));
+        }
+        finally
+        {
+            visited.Remove(lambda);
+        }
+    }
 
-        bool IsLocal(IdentifierNameSyntax name) =>
-            SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(name, cancellationToken).Symbol, local);
+    /// <summary>
+    /// For a use of a delegate local that runs it, the node whose position says whether it runs with the handler:
+    /// the call for <c>log()</c>, <c>log.Invoke()</c> and <c>log?.Invoke()</c>, the argument for <c>Retry(log)</c>.
+    /// Null for any other use (a copy, a comparison).
+    /// </summary>
+    private static (IdentifierNameSyntax Name, SyntaxNode Node)? UseThatRuns(IdentifierNameSyntax name)
+    {
+        SyntaxNode? node = name.Parent switch
+        {
+            InvocationExpressionSyntax invocation when invocation.Expression == name => invocation,
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } access
+                when access.Expression == name && access.Parent is InvocationExpressionSyntax call && call.Expression == access => call,
+            ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } } } conditional
+                when conditional.Expression == name => conditional,
+            _ => OutermostWrapper(name).Parent as ArgumentSyntax,
+        };
+        return node is null ? null : (name, node);
     }
 
     private static SyntaxNode OutermostWrapper(SyntaxNode node)

@@ -940,4 +940,40 @@ public class Sample
 
         Assert.Single(diagnostics);
     }
+
+    // PR #21 round 3: a stored lambda that calls another stored lambda, both called, runs the log call.
+    [Fact]
+    public Task DoesNotReportWhenNestedStoredLambdasAreBothCalled() =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action outer = () =>
+                {
+                    System.Action inner = () => _logger.LogWarning(""Failure"");
+                    inner();
+                };
+                outer();
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #21 round 3: a stored lambda passed to a call counts like the same lambda passed directly.
+    [Fact]
+    public Task DoesNotReportWhenTheStoredLambdaIsPassedToACall() =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    private static void Run(System.Action action) => action();
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action logIt = () => _logger.LogWarning(""Failure"");
+                Run(logIt);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
