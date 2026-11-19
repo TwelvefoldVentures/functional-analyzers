@@ -870,4 +870,74 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #21 re-review: a lambda invoked on the spot runs with the handler.
+    [Theory]
+    [InlineData("((System.Action)(() => _logger.LogWarning(\"Failure\")))();")]
+    [InlineData("new System.Action(() => _logger.LogWarning(\"Failure\")).Invoke();")]
+    public Task DoesNotReportWhenTheLoggingLambdaIsInvokedOnTheSpot(string statement) =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                " + statement + @"
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #21 re-review: a call to the stored lambda counts only when that call itself runs with the handler, not
+    // when it sits in another stored lambda that is never called.
+    [Fact]
+    public Task ReportsWhenTheStoredLambdaIsOnlyCalledFromALambdaThatNeverRuns() =>
+        VerifyDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => _logger.LogWarning(""Failure"");
+                System.Action later = () => log();
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // ...and does count when that other lambda is itself called.
+    [Fact]
+    public Task DoesNotReportWhenTheStoredLambdaIsCalledThroughAnotherThatRuns() =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => _logger.LogWarning(""Failure"");
+                System.Action later = () => log();
+                later();
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // A lambda that calls itself is code that doesn't compile (CS0165), and the analyzer must still finish on it.
+    [Fact]
+    public async Task FinishesOnALambdaThatCallsItself()
+    {
+        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(new MatchWithoutLoggingAnalyzer(), @"
+using LanguageExt;
+using LanguageExt.Common;
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => log();
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}").ConfigureAwait(true);
+
+        Assert.Single(diagnostics);
+    }
 }

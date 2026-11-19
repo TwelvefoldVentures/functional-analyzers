@@ -176,43 +176,65 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     /// <summary>
     /// True when the function calls a logging method where it runs as part of the handler: in the handler itself,
     /// in a local function (the handler is what calls it), in a lambda the handler passes to a call (a nested
-    /// Match handler, a callback), or in a lambda it stores in a local and then calls. A lambda that is stored and
-    /// never called, or returned, may never run, so a log call in it doesn't count.
+    /// Match handler, a callback), in a lambda it invokes on the spot, or in a lambda it stores in a local and then
+    /// calls. A lambda that is stored and never called, or returned, may never run, so a log call in it doesn't
+    /// count.
     /// </summary>
     private static bool HasLogging(AnonymousFunctionExpressionSyntax function, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         function.Body
             .DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
-            .Where(invocation => RunsWithHandler(invocation, function, semanticModel, cancellationToken))
+            .Where(invocation => RunsWithHandler(invocation, function, semanticModel, new HashSet<SyntaxNode>(), cancellationToken))
             .Select(invocation => semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol)
             .Any(methodSymbol => methodSymbol is not null && IsLoggingMethod(methodSymbol));
 
+    /// <param name="visited">The stored lambdas already followed, so a lambda that calls itself (code that doesn't
+    /// compile, but is analyzed while it is written) ends the walk.</param>
     private static bool RunsWithHandler(
         SyntaxNode node,
         AnonymousFunctionExpressionSyntax function,
         SemanticModel semanticModel,
+        HashSet<SyntaxNode> visited,
         CancellationToken cancellationToken) =>
         node.Ancestors()
             .TakeWhile(ancestor => ancestor != function)
             .OfType<AnonymousFunctionExpressionSyntax>()
-            .All(lambda => IsPassedToACall(lambda) || IsStoredAndCalled(lambda, function, semanticModel, cancellationToken));
+            .All(lambda => IsPassedToACall(lambda)
+                || IsInvokedOnTheSpot(lambda)
+                || IsStoredAndCalled(lambda, function, semanticModel, visited, cancellationToken));
 
     /// <summary>True when the lambda is an argument, through parentheses and casts.</summary>
     private static bool IsPassedToACall(AnonymousFunctionExpressionSyntax lambda) =>
         OutermostWrapper(lambda).Parent is ArgumentSyntax;
 
+    /// <summary><c>((Action)(() => …))()</c> or <c>((Action)(() => …)).Invoke()</c>: called where it is written.</summary>
+    private static bool IsInvokedOnTheSpot(AnonymousFunctionExpressionSyntax lambda)
+    {
+        var outer = OutermostWrapper(lambda);
+        return outer.Parent switch
+        {
+            InvocationExpressionSyntax invocation => invocation.Expression == outer,
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } invoke =>
+                invoke.Expression == outer && invoke.Parent is InvocationExpressionSyntax call && call.Expression == invoke,
+            _ => false,
+        };
+    }
+
     /// <summary>
     /// True when the lambda initializes a local (<c>Action log = () => …;</c>) that the handler then calls:
-    /// <c>log()</c>, <c>log.Invoke()</c> or <c>log?.Invoke()</c>. Only the local's own initializer is followed, not
-    /// a later assignment or a copy.
+    /// <c>log()</c>, <c>log.Invoke()</c> or <c>log?.Invoke()</c>, where that call itself runs with the handler (not
+    /// inside another stored lambda that is never called). Only the local's own initializer is followed, not a
+    /// later assignment or a copy.
     /// </summary>
     private static bool IsStoredAndCalled(
         AnonymousFunctionExpressionSyntax lambda,
         AnonymousFunctionExpressionSyntax function,
         SemanticModel semanticModel,
+        HashSet<SyntaxNode> visited,
         CancellationToken cancellationToken)
     {
-        if (OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+        if (!visited.Add(lambda)
+            || OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
             || semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol local)
         {
             return false;
@@ -226,7 +248,8 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
                 MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } binding =>
                     binding.Parent?.Parent is ConditionalAccessExpressionSyntax { Expression: IdentifierNameSyntax name } && IsLocal(name),
                 _ => false,
-            });
+            }
+            && RunsWithHandler(invocation, function, semanticModel, visited, cancellationToken));
 
         bool IsLocal(IdentifierNameSyntax name) =>
             SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(name, cancellationToken).Symbol, local);
