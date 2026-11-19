@@ -248,7 +248,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return function.Body.DescendantNodes()
                 .OfType<IdentifierNameSyntax>()
                 .Where(name => name.Identifier.ValueText == local.Name)
-                .Select(UseThatRuns)
+                .Select(name => UseThatRuns(name, semanticModel, cancellationToken))
                 .Any(use => use is not null
                     && SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(use.Value.Name, cancellationToken).Symbol, local)
                     && RunsWithHandler(use.Value.Node, function, semanticModel, visited, cancellationToken));
@@ -261,22 +261,35 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// For a use of a delegate local that runs it, the node whose position says whether it runs with the handler:
-    /// the call for <c>log()</c>, <c>log.Invoke()</c> and <c>log?.Invoke()</c>, the argument for <c>Retry(log)</c>.
-    /// Null for any other use (a copy, a comparison).
+    /// the call for <c>log()</c>, <c>log.Invoke()</c> and <c>log?.Invoke()</c>, the argument for <c>Retry(log)</c>,
+    /// also through parentheses and casts (<c>(log).Invoke()</c>, <c>((Action)log)()</c>). Null for any other use:
+    /// a copy, a comparison, or <c>nameof(log)</c>, which only names it.
     /// </summary>
-    private static (IdentifierNameSyntax Name, SyntaxNode Node)? UseThatRuns(IdentifierNameSyntax name)
+    private static (IdentifierNameSyntax Name, SyntaxNode Node)? UseThatRuns(
+        IdentifierNameSyntax name,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
     {
-        SyntaxNode? node = name.Parent switch
+        var used = OutermostWrapper(name);
+        SyntaxNode? node = used.Parent switch
         {
-            InvocationExpressionSyntax invocation when invocation.Expression == name => invocation,
+            InvocationExpressionSyntax invocation when invocation.Expression == used => invocation,
             MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } access
-                when access.Expression == name && access.Parent is InvocationExpressionSyntax call && call.Expression == access => call,
+                when access.Expression == used && access.Parent is InvocationExpressionSyntax call && call.Expression == access => call,
             ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } } } conditional
-                when conditional.Expression == name => conditional,
-            _ => OutermostWrapper(name).Parent as ArgumentSyntax,
+                when conditional.Expression == used => conditional,
+            ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument
+                when !IsNameof(call, semanticModel, cancellationToken) => argument,
+            ArgumentSyntax { Parent.Parent: not InvocationExpressionSyntax } argument => argument,
+            _ => null,
         };
         return node is null ? null : (name, node);
     }
+
+    /// <summary><c>nameof(…)</c>: the operator, not a method of that name (which would bind to a symbol).</summary>
+    private static bool IsNameof(InvocationExpressionSyntax invocation, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        invocation.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+        && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is null;
 
     private static SyntaxNode OutermostWrapper(SyntaxNode node)
     {

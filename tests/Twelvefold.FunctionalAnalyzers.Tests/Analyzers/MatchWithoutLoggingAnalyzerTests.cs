@@ -841,6 +841,8 @@ public class Sample
     [InlineData("log();")]
     [InlineData("log.Invoke();")]
     [InlineData("log?.Invoke();")]
+    [InlineData("(log).Invoke();")]
+    [InlineData("((System.Action)log)();")]
     public Task DoesNotReportWhenTheHandlerCallsTheStoredLambdaThatLogs(string call) =>
         VerifyNoDiagnosticAsync(Usings + Program + @"
     public Either<Error, int> Handle(Either<Error, int> result) =>
@@ -858,6 +860,7 @@ public class Sample
     [Theory]
     [InlineData("System.Action other = () => { }; other();")]
     [InlineData("System.Action copy = log;")]
+    [InlineData("_ = nameof(log);")]
     public Task ReportsWhenTheStoredLambdaThatLogsIsNotCalled(string statement) =>
         VerifyDiagnosticAsync(Usings + Program + @"
     public Either<Error, int> Handle(Either<Error, int> result) =>
