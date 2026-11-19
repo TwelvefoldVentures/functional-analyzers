@@ -70,9 +70,7 @@ internal static class Directives
     /// </summary>
     public static bool ConditionalInMemberAround(SyntaxNode node)
     {
-        var member = node.AncestorsAndSelf().FirstOrDefault(ancestor => ancestor
-            is CompilationUnitSyntax
-            or (MemberDeclarationSyntax and not GlobalStatementSyntax));
+        var member = SyntaxShapes.MemberAround(node);
         if (member is null || !member.ContainsDirectives)
         {
             return false;

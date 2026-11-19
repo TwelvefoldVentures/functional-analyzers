@@ -127,7 +127,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         // InvalidOperationException; await waits. That misuse changes with or without a catch, so no catch test
         // can guard it. TFP003.md says so.)
         if (throwsAggregate
-            && !IsValueTask(semanticModel.GetTypeInfo(taskExpression, context.CancellationToken).Type)
+            && !FunctionalTypeInspector.IsValueTask(semanticModel.GetTypeInfo(taskExpression, context.CancellationToken).Type)
             && CatchSeesDifferentException(blockingCall, semanticModel, context.CancellationToken))
         {
             return; // .Result throws AggregateException, await throws the inner exception: a catch can match differently
@@ -168,7 +168,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             }
         }
 
-        var kept = between.Any(IsComment) ? WithoutSpaceAtEndOfLine(between) : SyntaxFactory.TriviaList();
+        var kept = between.Any(SyntaxShapes.IsComment) ? WithoutSpaceAtEndOfLine(between) : SyntaxFactory.TriviaList();
         var after = blockingCall.GetTrailingTrivia();
         var parenthesize = NeedsParentheses(blockingCall);
 
@@ -190,20 +190,9 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
         return awaitExpression;
     }
 
-    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
-    /// doc comments, wherever they stand.</summary>
-    private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
-
     /// <summary>True when no lambda or local function stands between the call and the top-level statements.</summary>
     private static bool IsDirectlyInTopLevelStatements(SyntaxNode blockingCall) =>
-        blockingCall.Ancestors().FirstOrDefault(ancestor => ancestor
-            is AnonymousFunctionExpressionSyntax
-            or LocalFunctionStatementSyntax
-            or MemberDeclarationSyntax) is GlobalStatementSyntax;
+        SyntaxShapes.FunctionAround(blockingCall) is GlobalStatementSyntax;
 
     /// <summary>
     /// Drops the white space at the end of the list when it follows a comment on the same line
@@ -247,10 +236,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// </summary>
     private static bool CalleeDropsTheTask(SyntaxNode blockingCall, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
-        var function = blockingCall.Ancestors().FirstOrDefault(ancestor => ancestor
-            is AnonymousFunctionExpressionSyntax
-            or LocalFunctionStatementSyntax
-            or MemberDeclarationSyntax);
+        var function = SyntaxShapes.FunctionAround(blockingCall);
         if (function is not AnonymousFunctionExpressionSyntax)
         {
             return false;
@@ -274,8 +260,8 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
         if (operation is not IArgumentOperation { Parent: (IInvocationOperation or IObjectCreationOperation) and var call }
             || call.Type is not INamedTypeSymbol { TypeArguments.Length: 1 } outer
-            || !IsTask(outer)
-            || !IsTask(outer.TypeArguments[0]))
+            || !FunctionalTypeInspector.IsAnyTask(outer)
+            || !FunctionalTypeInspector.IsAnyTask(outer.TypeArguments[0]))
         {
             return false;
         }
@@ -310,11 +296,6 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
 
         return parent;
     }
-
-    /// <summary>Task, Task&lt;T&gt;, ValueTask or ValueTask&lt;T&gt;.</summary>
-    private static bool IsTask(ITypeSymbol type) =>
-        type is INamedTypeSymbol { Name: "Task" or "ValueTask" } named
-        && named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     /// <summary>
     /// True when the function (see <see cref="FunctionNodes"/>) holds anything by reference: a ref struct (Span and
@@ -407,9 +388,7 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// </summary>
     private static IReadOnlyList<SyntaxNode> MemberNodes(SyntaxNode node)
     {
-        var member = node.Ancestors().FirstOrDefault(ancestor => ancestor
-            is CompilationUnitSyntax
-            or (MemberDeclarationSyntax and not GlobalStatementSyntax));
+        var member = SyntaxShapes.MemberAround(node);
 
         return member is null
             ? Array.Empty<SyntaxNode>()
@@ -591,21 +570,11 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
     /// </summary>
     private static bool CatchSeesDifferentException(SyntaxNode call, SemanticModel semanticModel, CancellationToken cancellationToken)
     {
-        foreach (var ancestor in call.Ancestors())
-        {
-            switch (ancestor)
-            {
-                case AnonymousFunctionExpressionSyntax:
-                case LocalFunctionStatementSyntax:
-                case MemberDeclarationSyntax when ancestor is not GlobalStatementSyntax:
-                    return false;
-                case TryStatementSyntax tryStatement when tryStatement.Block.Span.Contains(call.Span)
-                    && tryStatement.Catches.Any(catchClause => CatchesDifferently(catchClause, semanticModel, cancellationToken)):
-                    return true;
-            }
-        }
-
-        return false;
+        return call.Ancestors()
+            .TakeWhile(ancestor => !SyntaxShapes.IsFunctionBoundary(ancestor))
+            .OfType<TryStatementSyntax>()
+            .Any(tryStatement => tryStatement.Block.Span.Contains(call.Span)
+                && tryStatement.Catches.Any(catchClause => CatchesDifferently(catchClause, semanticModel, cancellationToken)));
     }
 
     private static bool CatchesDifferently(CatchClauseSyntax catchClause, SemanticModel semanticModel, CancellationToken cancellationToken)
@@ -645,10 +614,6 @@ public sealed class BlockingTaskWaitCodeFixProvider : CodeFixProvider
             });
 
     private static bool IsAggregateException(ITypeSymbol type) => type.ToDisplayString() == "System.AggregateException";
-
-    private static bool IsValueTask(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { ConstructedFrom.MetadataName: "ValueTask`1" } named
-        && named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     /// <summary>True when the expression's leftmost part is a ?. member or element binding (looking through ! and parentheses).</summary>
     private static bool StartsWithBinding(ExpressionSyntax expression)
