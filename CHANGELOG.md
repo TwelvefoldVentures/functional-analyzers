@@ -23,5 +23,6 @@ First public release. One package works with LanguageExt v4 (4.4.x) and v5 (5.0 
 These rules ran inside the Twelvefold Ventures codebase before this package. For anyone moving from that version:
 - **TFP001** now covers `Fin`, `Validation`, `Try`, `Eff`, the remaining v4 async types and the v5 types. A `throw` inside a lambda that returns a plain value is no longer flagged.
 - **TFP003** now only flags tasks whose result is a LanguageExt type. A plain `Task<int>` is out of scope; use VSTHRD002 for that.
+- **TFP002** reports in more places. A `Left` returned from inside an `if`, `switch`, loop or `try` is checked, not only a `return` at the top of the handler's block. A log call in a lambda or local function the handler never calls no longer counts as logging. The acknowledgment comment has to start with `TFP002`: `// logged upstream, see TFP002` no longer silences it.
 - **TFT001** is off by default and in the `Naming` category.
 - The code fixes produce LanguageExt code only. The internal version produced Twelvefold-specific helpers.
