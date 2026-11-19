@@ -2034,4 +2034,30 @@ public class C
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #21 review: the fix writes a log line before every Left, so the logger has to be non-null at each of them,
+    // not only at the reported one. Here it is checked before the first return and may be null at the second.
+    [Fact]
+    public Task NoCodeFixWhenTheLoggerMayBeNullAtAnotherLeft() =>
+        VerifyNoFixAsync(Usings + @"
+#nullable enable
+public class Sample
+{
+    private readonly ILogger? _logger;
+
+    public Sample(ILogger? logger = null) => _logger = logger;
+
+    public Either<Error, int> Handle(Either<Error, int> result)
+        => result.Match(
+            Left: left =>
+            {
+                if (_logger is not null)
+                {
+                    return [|Prelude.Left<Error, int>(left)|];
+                }
+
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }

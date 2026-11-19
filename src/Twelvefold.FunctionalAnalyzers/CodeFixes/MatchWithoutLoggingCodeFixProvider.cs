@@ -15,7 +15,7 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <summary>
 /// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
 /// <c>ILogger</c> local, parameter, field or property that is in scope and that the lambda can use (the edit
-/// must compile; see <see cref="CompileCheck"/>). A logger that may be null where the lambda is written isn't
+/// must compile; see <see cref="CompileCheck"/>). A logger that may be null where any of the log lines goes isn't
 /// used: LogWarning throws when it is null. With no such logger there is no fix: adding the "// TFP002"
 /// acknowledgment comment would only silence the rule.
 /// <para>
@@ -88,7 +88,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
         var layout = Layout.Read(context.Document, root, function.SpanStart);
-        foreach (var logger in FindLoggers(semanticModel, function, leftExpression.SpanStart))
+        foreach (var logger in FindLoggers(semanticModel, function, lefts))
         {
             var changed = AddLogging(context.Document, root, semanticModel, function, lefts, logger, layout);
             if (changed is null
@@ -786,10 +786,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// The ILogger locals, parameters, fields and properties in scope at the lambda, in the order the fix prefers
-    /// them: locals and parameters, then fields, then properties. A logger that may be null at
-    /// <paramref name="position"/> (inside the lambda) is left out.
+    /// them: locals and parameters, then fields, then properties. A logger that may be null at any of
+    /// <paramref name="lefts"/> is left out: the fix writes a log call in front of each of them, and a null check
+    /// before one return says nothing about another.
     /// </summary>
-    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function, int position) =>
+    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function, IReadOnlyList<ExpressionSyntax> lefts) =>
         semanticModel.LookupSymbols(function.SpanStart)
             .Select(symbol => symbol switch
             {
@@ -801,7 +802,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             })
             .Where(candidate => candidate.type is not null
                 && IsLogger(candidate.type)
-                && !MayBeNull(semanticModel, position, candidate.symbol, candidate.type))
+                && !lefts.Any(left => MayBeNull(semanticModel, left.SpanStart, candidate.symbol, candidate.type!)))
             .OrderBy(candidate => candidate.rank)
             .Select(candidate => candidate.symbol);
 

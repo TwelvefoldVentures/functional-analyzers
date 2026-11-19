@@ -835,4 +835,39 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #21 review: a lambda the handler stores in a local and then calls runs with the handler; its log call counts.
+    [Theory]
+    [InlineData("log();")]
+    [InlineData("log.Invoke();")]
+    [InlineData("log?.Invoke();")]
+    public Task DoesNotReportWhenTheHandlerCallsTheStoredLambdaThatLogs(string call) =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => _logger.LogWarning(""Failure"");
+                " + call + @"
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // Calling another delegate, or only naming the stored one, doesn't run the log call.
+    [Theory]
+    [InlineData("System.Action other = () => { }; other();")]
+    [InlineData("System.Action copy = log;")]
+    public Task ReportsWhenTheStoredLambdaThatLogsIsNotCalled(string statement) =>
+        VerifyDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => _logger.LogWarning(""Failure"");
+                " + statement + @"
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }

@@ -175,34 +175,71 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// True when the function calls a logging method where it runs as part of the handler: in the handler itself,
-    /// in a local function (the handler is what calls it), or in a lambda the handler passes to a call (a nested
-    /// Match handler, a callback). A lambda that is stored or returned instead may never run, so a log call in it
-    /// doesn't count.
+    /// in a local function (the handler is what calls it), in a lambda the handler passes to a call (a nested
+    /// Match handler, a callback), or in a lambda it stores in a local and then calls. A lambda that is stored and
+    /// never called, or returned, may never run, so a log call in it doesn't count.
     /// </summary>
     private static bool HasLogging(AnonymousFunctionExpressionSyntax function, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         function.Body
             .DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
-            .Where(invocation => RunsWithHandler(invocation, function))
+            .Where(invocation => RunsWithHandler(invocation, function, semanticModel, cancellationToken))
             .Select(invocation => semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol)
             .Any(methodSymbol => methodSymbol is not null && IsLoggingMethod(methodSymbol));
 
-    private static bool RunsWithHandler(SyntaxNode node, AnonymousFunctionExpressionSyntax function) =>
+    private static bool RunsWithHandler(
+        SyntaxNode node,
+        AnonymousFunctionExpressionSyntax function,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken) =>
         node.Ancestors()
             .TakeWhile(ancestor => ancestor != function)
             .OfType<AnonymousFunctionExpressionSyntax>()
-            .All(IsPassedToACall);
+            .All(lambda => IsPassedToACall(lambda) || IsStoredAndCalled(lambda, function, semanticModel, cancellationToken));
 
     /// <summary>True when the lambda is an argument, through parentheses and casts.</summary>
-    private static bool IsPassedToACall(AnonymousFunctionExpressionSyntax lambda)
+    private static bool IsPassedToACall(AnonymousFunctionExpressionSyntax lambda) =>
+        OutermostWrapper(lambda).Parent is ArgumentSyntax;
+
+    /// <summary>
+    /// True when the lambda initializes a local (<c>Action log = () => …;</c>) that the handler then calls:
+    /// <c>log()</c>, <c>log.Invoke()</c> or <c>log?.Invoke()</c>. Only the local's own initializer is followed, not
+    /// a later assignment or a copy.
+    /// </summary>
+    private static bool IsStoredAndCalled(
+        AnonymousFunctionExpressionSyntax lambda,
+        AnonymousFunctionExpressionSyntax function,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
     {
-        SyntaxNode node = lambda;
+        if (OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+            || semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol local)
+        {
+            return false;
+        }
+
+        return function.Body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation =>
+            invocation.Expression switch
+            {
+                IdentifierNameSyntax name => IsLocal(name),
+                MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke", Expression: IdentifierNameSyntax name } => IsLocal(name),
+                MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } binding =>
+                    binding.Parent?.Parent is ConditionalAccessExpressionSyntax { Expression: IdentifierNameSyntax name } && IsLocal(name),
+                _ => false,
+            });
+
+        bool IsLocal(IdentifierNameSyntax name) =>
+            SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(name, cancellationToken).Symbol, local);
+    }
+
+    private static SyntaxNode OutermostWrapper(SyntaxNode node)
+    {
         while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
         {
             node = node.Parent;
         }
 
-        return node.Parent is ArgumentSyntax;
+        return node;
     }
 
     /// <summary>
