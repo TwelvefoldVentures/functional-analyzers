@@ -16,11 +16,13 @@ mapfile -t lext_versions < <(grep -oP 'Include="LanguageExt\.Core" Version="\K[^
 roslyn_floor=$(grep -oP 'Include="Microsoft\.CodeAnalysis\.CSharp" VersionOverride="\K[^"]+' "$here/../src/Twelvefold.FunctionalAnalyzers/Twelvefold.FunctionalAnalyzers.csproj")
 [[ -n "$roslyn_floor" ]] || { echo "smoke: FAIL: no Microsoft.CodeAnalysis.CSharp VersionOverride in the analyzer's csproj" >&2; exit 1; }
 
-# The SDK's Csc task can't start a .dll, so the floor compiler runs through this script (see Smoke.csproj).
+# The SDK's Csc task can't start a .dll, so the floor compiler runs through this script (see Smoke.csproj). It
+# leaves a mark each time it runs, so the leg can prove the floor compiler built the sample: if the override
+# stopped working, the SDK's own compiler would build it and every other check would still pass.
 csc_dir=$(mktemp -d)
 trap 'rm -rf "$csc_dir"' EXIT
-printf '#!/usr/bin/env bash\nexec dotnet "%s" "$@"\n' \
-  "$packages/microsoft.net.compilers.toolset/$roslyn_floor/tasks/netcore/bincore/csc.dll" > "$csc_dir/csc"
+printf '#!/usr/bin/env bash\necho ran >> "%s"\nexec dotnet "%s" "$@"\n' \
+  "$csc_dir/ran" "$packages/microsoft.net.compilers.toolset/$roslyn_floor/tasks/netcore/bincore/csc.dll" > "$csc_dir/csc"
 chmod +x "$csc_dir/csc"
 
 build() {
@@ -60,8 +62,13 @@ for lext in "${lext_versions[@]}"; do
   succeeded "$enabled" "TFT001-enabled"
   expect TFT001 1 "$enabled" "turned on via .globalconfig"
 
+  rm -f "$csc_dir/ran"
   floor=$(build -p:SmokeCompilerVersion="$roslyn_floor" -p:CscToolPath="$csc_dir/" -p:CscToolExe=csc)
   succeeded "$floor" "Roslyn $roslyn_floor"
+  if [[ ! -s "$csc_dir/ran" ]]; then
+    echo "smoke: FAIL: the Roslyn $roslyn_floor build didn't run the floor compiler (CscToolPath ignored?)" >&2
+    exit 1
+  fi
   if grep -q "CS9057: The analyzer assembly '[^']*Twelvefold\.FunctionalAnalyzers\.dll'" <<<"$floor"; then
     echo "smoke: FAIL: Roslyn $roslyn_floor can't load the analyzer (CS9057): it needs a newer compiler than the documented floor" >&2
     exit 1
