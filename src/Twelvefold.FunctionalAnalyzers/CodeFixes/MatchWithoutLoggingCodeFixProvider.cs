@@ -67,7 +67,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (!IsWholeReturnedValue(leftExpression, function))
+        // Every Left the handler returns gets a log line: any log call silences the rule for the whole handler,
+        // so logging only the reported one would leave the others unlogged and unreported. When one of them
+        // can't get a line of its own, there is no fix.
+        var lefts = Analyzers.MatchWithoutLoggingAnalyzer.LeftReturns(function, semanticModel, context.CancellationToken);
+        if (!lefts.All(left => IsWholeReturnedValue(left, function)))
         {
             return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
         }
@@ -86,7 +90,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         var layout = Layout.Read(context.Document, root, function.SpanStart);
         foreach (var logger in FindLoggers(semanticModel, function, leftExpression.SpanStart))
         {
-            var changed = AddLogging(context.Document, root, semanticModel, function, leftExpression, logger, layout);
+            var changed = AddLogging(context.Document, root, semanticModel, function, lefts, logger, layout);
             if (changed is null
                 || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false)
                 || !await LogCallCountsAsLoggingAsync(changed, context.CancellationToken).ConfigureAwait(false))
@@ -125,7 +129,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         SyntaxNode root,
         SemanticModel semanticModel,
         AnonymousFunctionExpressionSyntax function,
-        ExpressionSyntax leftExpression,
+        IReadOnlyList<ExpressionSyntax> lefts,
         ISymbol logger,
         Layout layout)
     {
@@ -198,31 +202,28 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
         else
         {
-            // The return has to sit in a list of statements (a block or a switch section) to get one in front of
-            // it. "if (c) return Left(e);" has none, and the fix doesn't build a block around it.
-            var statement = leftExpression.FirstAncestorOrSelf<StatementSyntax>();
-            if (statement?.Parent is not (BlockSyntax or SwitchSectionSyntax))
+            // One log line in front of each return that hands on a Left. Each return has to sit in a list of
+            // statements (a block or a switch section) to get one; "if (c) return Left(e);" has none, and the fix
+            // doesn't build a block around it.
+            var statements = lefts
+                .Select(left => left.FirstAncestorOrSelf<StatementSyntax>())
+                .Distinct()
+                .ToList();
+            if (statements.Count == 0 || statements.Any(statement => statement?.Parent is not (BlockSyntax or SwitchSectionSyntax)))
             {
                 return null;
             }
 
-            // Nothing before the return is copied. Preprocessor lines in its leading trivia (an #endif closing an
-            // active block, or a whole inactive block) move in front of the log call, so the call is never inside
-            // an #if; comments after them stay on the return. When the return shares its line with code before it
-            // ("{ Count++; return …; }"), the log call goes on that line too.
-            var leading = statement.GetLeadingTrivia();
-            var afterDirectives = LastIndexOfDirective(leading) + 1;
-            var startsLine = string.IsNullOrWhiteSpace(LineTextBefore(root, statement.SpanStart));
-            var log = startsLine
-                ? logStatement
-                    .WithLeadingTrivia(SyntaxFactory.TriviaList(leading.Take(afterDirectives)).AddRange(Indentation(statement)))
-                    .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
-                : logStatement.WithTrailingTrivia(SyntaxFactory.Space);
-            newRoot = root.ReplaceNode(statement, new SyntaxNode[]
+            // Where each line goes is read from the original text, before any insertion moves it.
+            var placements = statements.ToDictionary(
+                statement => statement!,
+                statement => string.IsNullOrWhiteSpace(LineTextBefore(root, statement!.SpanStart)));
+            newRoot = root.TrackNodes(placements.Keys);
+            foreach (var pair in placements)
             {
-                log.WithAdditionalAnnotations(Inserted),
-                startsLine ? statement.WithLeadingTrivia(leading.Skip(afterDirectives)) : statement,
-            });
+                var statement = newRoot.GetCurrentNode(pair.Key)!;
+                newRoot = newRoot.ReplaceNode(statement, LogThenReturn(statement, logStatement, newLine, startsLine: pair.Value));
+            }
         }
 
         if (!LoggingExtensionsInScope(semanticModel, function.SpanStart, logger))
@@ -231,6 +232,40 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
 
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    /// <summary>
+    /// The log statement and the return after it. Nothing before the return is copied. Preprocessor lines in its
+    /// leading trivia (an #endif closing an active block, or a whole inactive block) and blank lines move in front
+    /// of the log call, so the call is never inside an #if; comments after them stay on the return. When the return shares its line
+    /// with code before it ("{ Count++; return …; }"), the log call goes on that line too.
+    /// </summary>
+    private static SyntaxNode[] LogThenReturn(StatementSyntax statement, StatementSyntax logStatement, string newLine, bool startsLine)
+    {
+        var leading = statement.GetLeadingTrivia();
+
+        // Blank lines in front of the return stay in front of the pair, so the log line sits right above its
+        // return: everything up to the last line break before the return's own indentation or first comment.
+        var start = LastIndexOfDirective(leading) + 1;
+        var blankEnd = start;
+        for (var i = start; i < leading.Count && (leading[i].IsKind(SyntaxKind.EndOfLineTrivia) || leading[i].IsKind(SyntaxKind.WhitespaceTrivia)); i++)
+        {
+            if (leading[i].IsKind(SyntaxKind.EndOfLineTrivia))
+            {
+                blankEnd = i + 1;
+            }
+        }
+
+        var log = startsLine
+            ? logStatement
+                .WithLeadingTrivia(SyntaxFactory.TriviaList(leading.Take(blankEnd)).AddRange(Indentation(statement)))
+                .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
+            : logStatement.WithTrailingTrivia(SyntaxFactory.Space);
+        return new SyntaxNode[]
+        {
+            log.WithAdditionalAnnotations(Inserted),
+            startsLine ? statement.WithLeadingTrivia(leading.Skip(blankEnd)) : statement,
+        };
     }
 
     /// <summary>

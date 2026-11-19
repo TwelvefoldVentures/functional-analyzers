@@ -69,8 +69,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     {
         offendingExpression = null;
 
-        var returnExpressions = GetReturnExpressions(function).SelectMany(ReturnedValues).ToList();
-        if (returnExpressions.Count == 0)
+        if (!GetReturnExpressions(function).Any())
         {
             return false;
         }
@@ -85,9 +84,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        var leftExpressions = returnExpressions
-            .Where(expr => IsLeftExpression(expr, semanticModel, cancellationToken))
-            .ToList();
+        var leftExpressions = LeftReturns(function, semanticModel, cancellationToken);
 
         if (leftExpressions.Count == 0)
         {
@@ -102,6 +99,19 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         offendingExpression = leftExpressions[0];
         return true;
     }
+
+    /// <summary>
+    /// Every LanguageExt Left the function can return, in source order: the whole returned value or a part of it
+    /// (see <see cref="ReturnedValues"/>). The code fix logs before each of them.
+    /// </summary>
+    internal static IReadOnlyList<ExpressionSyntax> LeftReturns(
+        AnonymousFunctionExpressionSyntax function,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken) =>
+        GetReturnExpressions(function)
+            .SelectMany(ReturnedValues)
+            .Where(expression => IsLeftExpression(expression, semanticModel, cancellationToken))
+            .ToList();
 
     /// <summary>
     /// What the function returns: its expression body, or the operand of every <c>return</c> in its block, also

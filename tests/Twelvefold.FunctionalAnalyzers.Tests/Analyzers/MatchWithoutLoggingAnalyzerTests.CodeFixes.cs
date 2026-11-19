@@ -1978,4 +1978,60 @@ public class C
         }, Right: v => Prelude.Right<Error, int>(v));
 }
 ");
+
+    // Any log call silences the rule for the whole handler, so a fix that logged only the reported return would
+    // leave the handler's other Left unlogged and unreported. The fix logs before every Left the handler returns.
+    [Fact]
+    public Task CodeFixLogsBeforeEveryLeftTheHandlerReturns() =>
+        VerifyCodeFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                if (left.Code > 0)
+                {
+                    return [|Prelude.Left<Error, int>(left)|];
+                }
+
+                return Prelude.Left<Error, int>(Error.New(""wrapped""));
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}", Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                if (left.Code > 0)
+                {
+                    _logger.LogWarning(""Returning Left: {Left}"", left);
+                    return Prelude.Left<Error, int>(left);
+                }
+
+                _logger.LogWarning(""Returning Left: {Left}"", left);
+                return Prelude.Left<Error, int>(Error.New(""wrapped""));
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // When one of the handler's Lefts can't get a log line (a branch of ?:, a return outside a block), logging the
+    // others would silence the rule with that path still unlogged. No fix.
+    [Theory]
+    [InlineData("if (left.Code > 1) return Prelude.Left<Error, int>(left);")]
+    [InlineData("if (left.Code > 1) { return left.Code > 2 ? Prelude.Left<Error, int>(left) : Prelude.Right<Error, int>(2); }")]
+    public Task NoCodeFixWhenAnotherLeftOfTheHandlerCannotBeLogged(string otherReturn) =>
+        VerifyNoFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                if (left.Code > 0)
+                {
+                    return [|Prelude.Left<Error, int>(left)|];
+                }
+
+                " + otherReturn + @"
+                return Prelude.Right<Error, int>(0);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
