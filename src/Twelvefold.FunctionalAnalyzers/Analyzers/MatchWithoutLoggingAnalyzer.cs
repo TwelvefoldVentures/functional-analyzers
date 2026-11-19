@@ -212,14 +212,20 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     /// True when the comment's text, after its slashes and white space, starts with the word "TFP002":
     /// "// TFP002", "//TFP002: logged upstream", "/// TFP002 - …". A comment that only mentions the rule further
     /// on ("// See TFP002.md", "// not TFP002-safe") or names another one ("// TFP0021") doesn't count.
+    /// <para>
+    /// Every line is checked. Where the parser reads doc comments, consecutive "///" lines are one trivia, and
+    /// where it doesn't they are one each, so checking only the first line would give a different answer with
+    /// GenerateDocumentationFile on.
+    /// </para>
     /// </summary>
-    private static bool StartsWithRuleId(string comment)
-    {
-        const string ruleId = RuleIdentifiers.MatchWithoutLogging;
-        var text = comment.TrimStart('/', ' ', '\t');
-        return text.StartsWith(ruleId, StringComparison.Ordinal)
-            && (text.Length == ruleId.Length || !(char.IsLetterOrDigit(text[ruleId.Length]) || text[ruleId.Length] == '_'));
-    }
+    private static bool StartsWithRuleId(string comment) =>
+        comment.Split('\n').Any(line =>
+        {
+            const string ruleId = RuleIdentifiers.MatchWithoutLogging;
+            var text = line.TrimStart('/', ' ', '\t');
+            return text.StartsWith(ruleId, StringComparison.Ordinal)
+                && (text.Length == ruleId.Length || !(char.IsLetterOrDigit(text[ruleId.Length]) || text[ruleId.Length] == '_'));
+        });
 
     /// <summary>
     /// True when the trivia sits in an argument of a Match call inside <paramref name="function"/> that passes a

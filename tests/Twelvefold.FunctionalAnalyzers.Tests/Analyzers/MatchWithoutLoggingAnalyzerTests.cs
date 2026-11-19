@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Twelvefold.FunctionalAnalyzers.Analyzers;
 using Twelvefold.FunctionalAnalyzers.CodeFixes;
 using Twelvefold.FunctionalAnalyzers.Helpers;
@@ -961,4 +962,39 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #21 round 7: with doc comments parsed, consecutive "///" lines are one trivia, and only its first line was
+    // checked. The answer has to be the same with and without GenerateDocumentationFile, so every line counts.
+    [Theory]
+    [InlineData(Microsoft.CodeAnalysis.DocumentationMode.Parse)]
+    [InlineData(Microsoft.CodeAnalysis.DocumentationMode.None)]
+    public async Task AMultiLineTripleSlashCommentCountsWhicheverLineStartsWithTheRule(Microsoft.CodeAnalysis.DocumentationMode mode)
+    {
+        const string source = @"
+using LanguageExt;
+using LanguageExt.Common;
+public class Sample
+{
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                /// The caller logs this.
+                /// TFP002
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}";
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "Test",
+            new[] { Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source, new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(documentationMode: mode), cancellationToken: TestContext.Current.CancellationToken) },
+            Roslynator.Testing.CSharp.CSharpTestOptions.Default.MetadataReferences.Append(
+                Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(LanguageExt.Option<>).Assembly.Location)),
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        var diagnostics = await compilation
+            .WithAnalyzers(System.Collections.Immutable.ImmutableArray.Create<Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzer>(new MatchWithoutLoggingAnalyzer()))
+            .GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+
+        Assert.Empty(diagnostics);
+    }
 }
