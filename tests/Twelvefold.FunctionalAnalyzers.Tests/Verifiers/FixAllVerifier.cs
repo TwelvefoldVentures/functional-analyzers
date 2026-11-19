@@ -39,6 +39,55 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
     }
 
     /// <summary>
+    /// Fix All over a whole project of several documents (Test0.cs, Test1.cs, …), started from the first action
+    /// with the given title, as an IDE's "Fix all occurrences in Project" does. Compares every document.
+    /// </summary>
+    public static async Task VerifyFixAllInProjectAsync(IReadOnlyList<string> sources, string actionTitle, IReadOnlyList<string> expected)
+    {
+        var provider = new TCodeFix();
+        using var workspace = new AdhocWorkspace();
+        var project = CreateProject(workspace);
+        var documentIds = new List<DocumentId>();
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var added = project.AddDocument($"Test{i}.cs", sources[i], filePath: $"Test{i}.cs");
+            documentIds.Add(added.Id);
+            project = added.Project;
+        }
+
+        var compilation = (await project.GetCompilationAsync().ConfigureAwait(false))!;
+        var diagnostics = await compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new TAnalyzer()))
+            .GetAnalyzerDiagnosticsAsync().ConfigureAwait(false);
+        Assert.NotEmpty(diagnostics);
+
+        CodeAction? chosen = null;
+        foreach (var diagnostic in diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceTree!.FilePath, StringComparer.Ordinal))
+        {
+            var document = project.GetDocument(diagnostic.Location.SourceTree)!;
+            chosen ??= (await GetActionsAsync(provider, document, ImmutableArray.Create(diagnostic)).ConfigureAwait(false))
+                .FirstOrDefault(action => action.Title == actionTitle);
+        }
+
+        Assert.NotNull(chosen);
+        var fixAll = await provider.GetFixAllProvider()!.GetFixAsync(new FixAllContext(
+            project,
+            provider,
+            FixAllScope.Project,
+            chosen.EquivalenceKey!,
+            provider.FixableDiagnosticIds,
+            new Provider(diagnostics),
+            CancellationToken.None)).ConfigureAwait(false);
+        Assert.NotNull(fixAll);
+
+        var operations = await fixAll.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+        var solution = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
+        for (var i = 0; i < documentIds.Count; i++)
+        {
+            Assert.Equal(expected[i], (await solution.GetDocument(documentIds[i])!.GetTextAsync().ConfigureAwait(false)).ToString());
+        }
+    }
+
+    /// <summary>
     /// Applies the one action offered for the source's single diagnostic the way a host does (through the action's
     /// operations, which run the host's clean-up pass over the edit) and compares the text.
     /// </summary>
@@ -77,18 +126,23 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
         return fixAll is null ? null : await ApplyAsync(fixAll, document).ConfigureAwait(false);
     }
 
-    private static Document AddDocument(AdhocWorkspace workspace, string source)
+    private static Document AddDocument(AdhocWorkspace workspace, string source) =>
+        CreateProject(workspace).AddDocument("Test.cs", source);
+
+    private static Project CreateProject(AdhocWorkspace workspace)
     {
         var references = CSharpTestOptions.Default.MetadataReferences.Concat(new[]
         {
             MetadataReference.CreateFromFile(typeof(Option<>).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(ILogger).Assembly.Location),
         });
+        // The analyzer's own rules are turned on, so one that is off by default (TFT001) reports too.
+        var enabled = new TAnalyzer().SupportedDiagnostics.ToDictionary(descriptor => descriptor.Id, _ => ReportDiagnostic.Warn);
         var project = workspace.AddProject("Test", LanguageNames.CSharp)
-            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithSpecificDiagnosticOptions(enabled))
             .WithParseOptions(new CSharpParseOptions(LanguageVersion.Preview))
             .WithMetadataReferences(references);
-        return project.AddDocument("Test.cs", source);
+        return project;
     }
 
     private static async Task<List<CodeAction>> GetActionsAsync(CodeFixProvider provider, Document document, ImmutableArray<Diagnostic> diagnostics)
@@ -134,8 +188,11 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
 
         public Provider(ImmutableArray<Diagnostic> diagnostics) => _diagnostics = diagnostics;
 
-        public override Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken) =>
-            Task.FromResult<IEnumerable<Diagnostic>>(_diagnostics);
+        public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
+        {
+            var tree = await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false);
+            return _diagnostics.Where(diagnostic => diagnostic.Location.SourceTree == tree).ToList();
+        }
 
         public override Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken) =>
             Task.FromResult<IEnumerable<Diagnostic>>(Array.Empty<Diagnostic>());

@@ -2,12 +2,17 @@ using Microsoft.CodeAnalysis;
 
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
 
+/// <summary>
+/// The rules' descriptors. They are <c>static readonly</c> fields, not properties: the release-tracking analyzer
+/// (RS2000-RS2008) only sees a descriptor created in a field initializer, and checks AnalyzerReleases.*.md against
+/// what it sees.
+/// </summary>
 internal static class DiagnosticDescriptors
 {
     private const string Category = "FunctionalPatterns";
     private const string HelpBase = "https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/docs/rules/";
 
-    public static DiagnosticDescriptor ThrowInFunctionalReturn { get; } = new(
+    public static readonly DiagnosticDescriptor ThrowInFunctionalReturn = new(
         id: RuleIdentifiers.ThrowInFunctionalReturn,
         title: "Avoid throwing inside functional return types",
         messageFormat: "Do not throw inside {0} that returns a LanguageExt type; return a failure instead",
@@ -18,7 +23,7 @@ internal static class DiagnosticDescriptors
         helpLinkUri: HelpBase + RuleIdentifiers.ThrowInFunctionalReturn + ".md"
     );
 
-    public static DiagnosticDescriptor MatchWithoutLogging { get; } = new(
+    public static readonly DiagnosticDescriptor MatchWithoutLogging = new(
         id: RuleIdentifiers.MatchWithoutLogging,
         title: "Log before returning Left from Match",
         messageFormat: "Log before returning Left from Match",
@@ -29,7 +34,7 @@ internal static class DiagnosticDescriptors
         helpLinkUri: HelpBase + RuleIdentifiers.MatchWithoutLogging + ".md"
     );
 
-    public static DiagnosticDescriptor BlockingTaskWait { get; } = new(
+    public static readonly DiagnosticDescriptor BlockingTaskWait = new(
         id: RuleIdentifiers.BlockingTaskWait,
         title: "Avoid blocking on LanguageExt tasks",
         messageFormat: "Do not block on a task that produces a LanguageExt value; await it instead",
@@ -40,7 +45,7 @@ internal static class DiagnosticDescriptors
         helpLinkUri: HelpBase + RuleIdentifiers.BlockingTaskWait + ".md"
     );
 
-    public static DiagnosticDescriptor TestMethodNaming { get; } = new(
+    public static readonly DiagnosticDescriptor TestMethodNaming = new(
         id: RuleIdentifiers.TestMethodNaming,
         title: "Test method names should not contain underscores",
         messageFormat: "Test method '{0}' should not contain underscores",

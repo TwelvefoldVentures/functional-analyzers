@@ -53,7 +53,7 @@ jobs:
             2. Public-API stability: rule IDs, default severities, categories, and
                AnalyzerReleases.*.md kept in step with descriptor changes.
             3. Tests: every behavior change has a failing-first test; both LanguageExt legs covered.
-            4. Package shape: nothing added outside analyzers/dotnet/cs, README, icon, license.
+            4. Package shape: nothing added outside analyzers/dotnet/cs, README and icon.
 
             Post specific findings as inline comments and a short summary comment.
             Skip style nits the build already enforces.

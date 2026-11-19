@@ -15,7 +15,7 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <summary>
 /// Adds <c>logger.LogWarning("Returning Left: {Left}", left);</c> before the Left is returned, using an
 /// <c>ILogger</c> local, parameter, field or property that is in scope and that the lambda can use (the edit
-/// must compile; see <see cref="CompileCheck"/>). A logger that may be null where the lambda is written isn't
+/// must compile; see <see cref="CompileCheck"/>). A logger that may be null where any of the log lines goes isn't
 /// used: LogWarning throws when it is null. With no such logger there is no fix: adding the "// TFP002"
 /// acknowledgment comment would only silence the rule.
 /// <para>
@@ -67,7 +67,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        if (!IsWholeReturnedValue(leftExpression, function))
+        // Every Left the handler returns gets a log line: any log call silences the rule for the whole handler,
+        // so logging only the reported one would leave the others unlogged and unreported. When one of them
+        // can't get a line of its own, there is no fix.
+        var lefts = Analyzers.MatchWithoutLoggingAnalyzer.LeftReturns(function, semanticModel, context.CancellationToken);
+        if (!lefts.All(left => IsWholeReturnedValue(left, function)))
         {
             return; // "c ? Left(e) : Right(0)": a log line before it would also run when Right is returned
         }
@@ -84,9 +88,9 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         // capture depends on static contexts, structs, initializers, ref kinds and declaration order, so the
         // compiler decides rather than a copy of those rules.
         var layout = Layout.Read(context.Document, root, function.SpanStart);
-        foreach (var logger in FindLoggers(semanticModel, function, leftExpression.SpanStart))
+        foreach (var logger in FindLoggers(semanticModel, function, lefts))
         {
-            var changed = AddLogging(context.Document, root, semanticModel, function, leftExpression, logger, layout);
+            var changed = AddLogging(context.Document, root, semanticModel, function, lefts, logger, layout);
             if (changed is null
                 || await CompileCheck.AddsErrorsAsync(context.Document, changed, context.CancellationToken).ConfigureAwait(false)
                 || !await LogCallCountsAsLoggingAsync(changed, context.CancellationToken).ConfigureAwait(false))
@@ -125,7 +129,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         SyntaxNode root,
         SemanticModel semanticModel,
         AnonymousFunctionExpressionSyntax function,
-        ExpressionSyntax leftExpression,
+        IReadOnlyList<ExpressionSyntax> lefts,
         ISymbol logger,
         Layout layout)
     {
@@ -198,29 +202,28 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
         else
         {
-            var statement = leftExpression.FirstAncestorOrSelf<StatementSyntax>();
-            if (statement is null)
+            // One log line in front of each return that hands on a Left. Each return has to sit in a list of
+            // statements (a block or a switch section) to get one; "if (c) return Left(e);" has none, and the fix
+            // doesn't build a block around it.
+            var statements = lefts
+                .Select(left => left.FirstAncestorOrSelf<StatementSyntax>())
+                .Distinct()
+                .ToList();
+            if (statements.Count == 0 || statements.Any(statement => statement?.Parent is not (BlockSyntax or SwitchSectionSyntax)))
             {
                 return null;
             }
 
-            // Nothing before the return is copied. Preprocessor lines in its leading trivia (an #endif closing an
-            // active block, or a whole inactive block) move in front of the log call, so the call is never inside
-            // an #if; comments after them stay on the return. When the return shares its line with code before it
-            // ("{ Count++; return …; }"), the log call goes on that line too.
-            var leading = statement.GetLeadingTrivia();
-            var afterDirectives = LastIndexOfDirective(leading) + 1;
-            var startsLine = string.IsNullOrWhiteSpace(LineTextBefore(root, statement.SpanStart));
-            var log = startsLine
-                ? logStatement
-                    .WithLeadingTrivia(SyntaxFactory.TriviaList(leading.Take(afterDirectives)).AddRange(Indentation(statement)))
-                    .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
-                : logStatement.WithTrailingTrivia(SyntaxFactory.Space);
-            newRoot = root.ReplaceNode(statement, new SyntaxNode[]
+            // Where each line goes is read from the original text, before any insertion moves it.
+            var placements = statements.ToDictionary(
+                statement => statement!,
+                statement => string.IsNullOrWhiteSpace(LineTextBefore(root, statement!.SpanStart)));
+            newRoot = root.TrackNodes(placements.Keys);
+            foreach (var pair in placements)
             {
-                log.WithAdditionalAnnotations(Inserted),
-                startsLine ? statement.WithLeadingTrivia(leading.Skip(afterDirectives)) : statement,
-            });
+                var statement = newRoot.GetCurrentNode(pair.Key)!;
+                newRoot = newRoot.ReplaceNode(statement, LogThenReturn(statement, logStatement, newLine, startsLine: pair.Value));
+            }
         }
 
         if (!LoggingExtensionsInScope(semanticModel, function.SpanStart, logger))
@@ -229,6 +232,40 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
 
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    /// <summary>
+    /// The log statement and the return after it. Nothing before the return is copied. Preprocessor lines in its
+    /// leading trivia (an #endif closing an active block, or a whole inactive block) and blank lines move in front
+    /// of the log call, so the call is never inside an #if; comments after them stay on the return. When the return shares its line
+    /// with code before it ("{ Count++; return …; }"), the log call goes on that line too.
+    /// </summary>
+    private static SyntaxNode[] LogThenReturn(StatementSyntax statement, StatementSyntax logStatement, string newLine, bool startsLine)
+    {
+        var leading = statement.GetLeadingTrivia();
+
+        // Blank lines in front of the return stay in front of the pair, so the log line sits right above its
+        // return: everything up to the last line break before the return's own indentation or first comment.
+        var start = LastIndexOfDirective(leading) + 1;
+        var blankEnd = start;
+        for (var i = start; i < leading.Count && (leading[i].IsKind(SyntaxKind.EndOfLineTrivia) || leading[i].IsKind(SyntaxKind.WhitespaceTrivia)); i++)
+        {
+            if (leading[i].IsKind(SyntaxKind.EndOfLineTrivia))
+            {
+                blankEnd = i + 1;
+            }
+        }
+
+        var log = startsLine
+            ? logStatement
+                .WithLeadingTrivia(SyntaxFactory.TriviaList(leading.Take(blankEnd)).AddRange(Indentation(statement)))
+                .WithTrailingTrivia(SyntaxFactory.EndOfLine(newLine))
+            : logStatement.WithTrailingTrivia(SyntaxFactory.Space);
+        return new SyntaxNode[]
+        {
+            log.WithAdditionalAnnotations(Inserted),
+            startsLine ? statement.WithLeadingTrivia(leading.Skip(blankEnd)) : statement,
+        };
     }
 
     /// <summary>
@@ -298,18 +335,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// <summary>Each comment in <paramref name="trivia"/> on its own line at <paramref name="indent"/>.</summary>
     private static SyntaxTriviaList CommentLines(SyntaxTriviaList trivia, string indent, SyntaxTrivia endOfLine) =>
         SyntaxFactory.TriviaList(trivia
-            .Where(IsComment)
+            .Where(SyntaxShapes.IsComment)
             .SelectMany(comment => comment.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
                 ? new[] { SyntaxFactory.Whitespace(indent), comment } // "/// …" ends with its own line break
                 : new[] { SyntaxFactory.Whitespace(indent), comment, endOfLine }));
-
-    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
-    /// doc comments, wherever they stand.</summary>
-    private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     private static int LastIndexOfDirective(SyntaxTriviaList trivia)
     {
@@ -328,7 +357,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     {
         for (var i = trivia.Count - 1; i >= 0; i--)
         {
-            if (IsComment(trivia[i]))
+            if (SyntaxShapes.IsComment(trivia[i]))
             {
                 return i;
             }
@@ -639,7 +668,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
 
-    private static List<DirectiveTriviaSyntax> ConditionalDirectives(CompilationUnitSyntax unit) =>
+    /// <summary>Every directive in the file, in order; <see cref="OpenConditionals"/> picks out the #if groups.</summary>
+    private static List<DirectiveTriviaSyntax> DirectivesIn(CompilationUnitSyntax unit) =>
         unit.DescendantTrivia()
             .Where(trivia => trivia.IsDirective)
             .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
@@ -660,7 +690,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         UsingDirectiveSyntax directive,
         Layout layout)
     {
-        var conditionals = ConditionalDirectives(unit);
+        var directives = DirectivesIn(unit);
 
         int Order(string left, string right)
         {
@@ -676,7 +706,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             .Where(candidate => candidate is { Alias: null, Name: not null } && candidate.StaticKeyword == default && candidate.GlobalKeyword == default)
             .ToList();
         var sorted = plain.Count > 0
-            && plain.All(candidate => OpenConditionals(conditionals, candidate.SpanStart) == 0)
+            && plain.All(candidate => OpenConditionals(directives, candidate.SpanStart) == 0)
             && plain.Zip(plain.Skip(1), (first, second) => Order(first.Name!.ToString(), second.Name!.ToString()) <= 0).All(inOrder => inOrder);
         if (sorted)
         {
@@ -707,7 +737,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             // The new using lands in front of the next one's leading trivia. When an #if group is still open
             // there ("#if X / using static Y; / #endif / using Z;"), that place is inside the group; the using
             // then goes to the end, as for unsorted usings.
-            if (OpenConditionals(conditionals, next.FullSpan.Start) == 0)
+            if (OpenConditionals(directives, next.FullSpan.Start) == 0)
             {
                 if (!layout.SeparateImportGroups)
                 {
@@ -725,7 +755,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         for (var i = usings.Count - 1; i >= 0; i--)
         {
-            if (OpenConditionals(conditionals, usings[i].SpanStart) == 0)
+            if (OpenConditionals(directives, usings[i].SpanStart) == 0)
             {
                 return usings.Insert(i + 1, directive.WithLeadingTrivia(Indentation(usings[i])));
             }
@@ -756,10 +786,11 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// The ILogger locals, parameters, fields and properties in scope at the lambda, in the order the fix prefers
-    /// them: locals and parameters, then fields, then properties. A logger that may be null at
-    /// <paramref name="position"/> (inside the lambda) is left out.
+    /// them: locals and parameters, then fields, then properties. A logger that may be null at any of
+    /// <paramref name="lefts"/> is left out: the fix writes a log call in front of each of them, and a null check
+    /// before one return says nothing about another.
     /// </summary>
-    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function, int position) =>
+    private static IEnumerable<ISymbol> FindLoggers(SemanticModel semanticModel, AnonymousFunctionExpressionSyntax function, IReadOnlyList<ExpressionSyntax> lefts) =>
         semanticModel.LookupSymbols(function.SpanStart)
             .Select(symbol => symbol switch
             {
@@ -771,7 +802,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             })
             .Where(candidate => candidate.type is not null
                 && IsLogger(candidate.type)
-                && !MayBeNull(semanticModel, position, candidate.symbol, candidate.type))
+                && !lefts.Any(left => MayBeNull(semanticModel, left.SpanStart, candidate.symbol, candidate.type!)))
             .OrderBy(candidate => candidate.rank)
             .Select(candidate => candidate.symbol);
 

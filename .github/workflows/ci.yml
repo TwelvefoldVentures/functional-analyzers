@@ -60,8 +60,8 @@ jobs:
         with:
           persist-credentials: false
       # Pack with the .NET 10 SDK. The analyzer compiles against Roslyn 4.12 (the documented
-      # floor: .NET 9 SDK / VS 17.12), but no job loads it into a 4.12 compiler; .NET 9 is
-      # out of support, so the floor is declared, not exercised.
+      # floor: .NET 9 SDK / VS 17.12); eng/smoke.sh also builds its sample with the 4.12
+      # compiler from Microsoft.Net.Compilers.Toolset, so the floor is exercised.
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x

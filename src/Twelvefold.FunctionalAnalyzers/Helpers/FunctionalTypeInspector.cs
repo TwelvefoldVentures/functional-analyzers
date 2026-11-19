@@ -9,13 +9,6 @@ namespace Twelvefold.FunctionalAnalyzers.Helpers;
 /// </summary>
 internal static class FunctionalTypeInspector
 {
-    public static readonly SymbolDisplayFormat FullyQualifiedFormat = new(
-        globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
-        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
-        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
-        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes
-    );
-
     private const string LanguageExtNamespace = "LanguageExt";
 
     /// <summary>
@@ -83,7 +76,18 @@ internal static class FunctionalTypeInspector
 
     public static bool IsTaskWrapper(INamedTypeSymbol symbol) =>
         symbol.ConstructedFrom.MetadataName is "Task`1" or "ValueTask`1"
-        && symbol.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+        && IsInTasksNamespace(symbol);
+
+    /// <summary><c>ValueTask&lt;T&gt;</c>.</summary>
+    public static bool IsValueTask(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { ConstructedFrom.MetadataName: "ValueTask`1" } named && IsInTasksNamespace(named);
+
+    /// <summary><c>Task</c>, <c>Task&lt;T&gt;</c>, <c>ValueTask</c> or <c>ValueTask&lt;T&gt;</c>.</summary>
+    public static bool IsAnyTask(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "Task" or "ValueTask" } named && IsInTasksNamespace(named);
+
+    private static bool IsInTasksNamespace(INamedTypeSymbol symbol) =>
+        symbol.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     /// <summary>
     /// Return type of the nearest enclosing method, accessor, local function or lambda at a position.

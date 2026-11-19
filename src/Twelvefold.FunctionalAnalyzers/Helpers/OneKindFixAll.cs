@@ -44,13 +44,24 @@ internal sealed class OneKindFixAll : FixAllProvider
 
         public SameDiagnostics(FixAllContext original) => _original = original;
 
-        public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken) =>
-            await _original.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false);
+        // FixAllContext's own methods take no token (they use the original request's), so the one passed here
+        // is checked before each call.
+        public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await _original.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false);
+        }
 
-        public override async Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken) =>
-            await _original.GetProjectDiagnosticsAsync(project).ConfigureAwait(false);
+        public override async Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await _original.GetProjectDiagnosticsAsync(project).ConfigureAwait(false);
+        }
 
-        public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken) =>
-            await _original.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
+        public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await _original.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
+        }
     }
 }

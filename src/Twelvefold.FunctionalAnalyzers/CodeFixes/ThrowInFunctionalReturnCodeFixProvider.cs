@@ -198,20 +198,10 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
     /// </summary>
     private static bool IsInsideTryWithCatch(SyntaxNode node)
     {
-        foreach (var ancestor in node.Ancestors())
-        {
-            switch (ancestor)
-            {
-                case AnonymousFunctionExpressionSyntax:
-                case LocalFunctionStatementSyntax:
-                case MemberDeclarationSyntax:
-                    return false;
-                case TryStatementSyntax tryStatement when tryStatement.Catches.Count > 0 && tryStatement.Block.Span.Contains(node.Span):
-                    return true;
-            }
-        }
-
-        return false;
+        return node.Ancestors()
+            .TakeWhile(ancestor => !SyntaxShapes.IsFunctionBoundary(ancestor))
+            .OfType<TryStatementSyntax>()
+            .Any(tryStatement => tryStatement.Catches.Count > 0 && tryStatement.Block.Span.Contains(node.Span));
     }
 
     private static Document Replace(
@@ -227,7 +217,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         // kept as it was, so only the word "throw" changes.
         var throwKeyword = throwStatement?.ThrowKeyword ?? throwExpression!.ThrowKeyword;
         var between = throwKeyword.TrailingTrivia.AddRange(exceptionExpression.GetLeadingTrivia());
-        var keywordComments = between.Any(IsComment) ? between : default;
+        var keywordComments = between.Any(SyntaxShapes.IsComment) ? between : default;
         replacement = replacement.WithTrailingTrivia(exceptionExpression.GetTrailingTrivia());
 
         SyntaxNode newRoot;
@@ -256,14 +246,6 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
         return document.WithSyntaxRoot(newRoot);
     }
-
-    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
-    /// doc comments, wherever they stand.</summary>
-    private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     private static string? CreateFailure(
         ITypeSymbol valueType,
