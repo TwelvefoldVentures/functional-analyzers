@@ -301,4 +301,53 @@ public class SecondTests
         Assert.Equal(
             new[] { Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Document, Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Project, Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Solution },
             new TestMethodNamingCodeFixProvider().GetFixAllProvider()!.GetSupportedFixAllScopes());
+
+    // PR #21 round 3: a method whose own rename can't work (AddsItem() already exists) doesn't claim the name, so
+    // a later method that can take it as an overload still gets it.
+    [Fact]
+    public Task FixAllLetsALaterMethodHaveANameTheFirstCannotTake() =>
+        FixAllVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>.VerifyFixAllAsync(
+            FrameworkStubs + @"
+public class SampleTests
+{
+    public void AddsItem() { }
+
+    [Xunit.Fact]
+    public void Adds_Item() { }
+
+    [Xunit.Theory]
+    public void Adds_item(int x) { }
+}",
+            "Rename to 'AddsItem'",
+            FrameworkStubs + @"
+public class SampleTests
+{
+    public void AddsItem() { }
+
+    [Xunit.Fact]
+    public void Adds_Item() { }
+
+    [Xunit.Theory]
+    public void AddsItem(int x) { }
+}");
+
+    // PR #21 round 3: dotnet format asks without a key when the first diagnostic it finds has no fix. The batch
+    // fixer then matched nothing; the provider's own key is filled in instead.
+    [Fact]
+    public async Task FixAllWithoutAKeyFixesWhatHasAFix()
+    {
+        var changed = await FixAllVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>.FixAllWithoutKeyAsync(FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void _1() { }
+
+    [Xunit.Fact]
+    public void Removes_Item() { }
+}").ConfigureAwait(true);
+
+        Assert.NotNull(changed);
+        Assert.Contains("public void RemovesItem()", changed, StringComparison.Ordinal);
+        Assert.Contains("public void _1()", changed, StringComparison.Ordinal);
+    }
 }

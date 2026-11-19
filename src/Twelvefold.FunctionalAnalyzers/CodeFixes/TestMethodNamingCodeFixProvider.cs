@@ -39,12 +39,17 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
         public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
             new[] { FixAllScope.Document, FixAllScope.Project, FixAllScope.Solution };
 
+        /// <summary>
+        /// A request without an equivalence key (dotnet format, when the first diagnostic it finds has no fix) is
+        /// taken to mean this provider's one kind of fix, as in <see cref="OneKindFixAll"/>.
+        /// </summary>
         public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext)
         {
             var diagnostics = new FirstOfEachName(fixAllContext);
+            var key = fixAllContext.CodeActionEquivalenceKey ?? nameof(TestMethodNamingCodeFixProvider);
             var context = fixAllContext.Document is { } document
-                ? new FixAllContext(document, fixAllContext.CodeFixProvider, fixAllContext.Scope, fixAllContext.CodeActionEquivalenceKey!, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken)
-                : new FixAllContext(fixAllContext.Project, fixAllContext.CodeFixProvider, fixAllContext.Scope, fixAllContext.CodeActionEquivalenceKey!, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken);
+                ? new FixAllContext(document, fixAllContext.CodeFixProvider, fixAllContext.Scope, key, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken)
+                : new FixAllContext(fixAllContext.Project, fixAllContext.CodeFixProvider, fixAllContext.Scope, key, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken);
             return WellKnownFixAllProviders.BatchFixer.GetFixAsync(context);
         }
     }
@@ -128,7 +133,21 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
                     var root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
                     var method = root.FindToken(diagnostic.Location.SourceSpan.Start).Parent?.FirstAncestorOrSelf<MethodDeclarationSyntax>();
                     var type = method is null ? null : compilation.GetSemanticModel(tree).GetDeclaredSymbol(method, cancellationToken)?.ContainingType;
-                    if (method is not null && type is not null && !claimed.Add((type, ConvertToPascalCase(method.Identifier.ValueText))))
+                    if (method is null || type is null)
+                    {
+                        continue;
+                    }
+
+                    // Only a method whose own rename can work claims the name: a valid identifier that no member
+                    // of the type has yet. One whose fix is refused would otherwise hold back a later method that
+                    // can take the name (as an overload, say) on every run.
+                    var newName = ConvertToPascalCase(method.Identifier.ValueText);
+                    if (!IsUsableName(newName) || !type.GetMembers(newName).IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    if (!claimed.Add((type, newName)))
                     {
                         held.Add(Key(diagnostic));
                     }
@@ -172,7 +191,7 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
 
         // ValueText drops a verbatim @ ("@class_name" is the name class_name).
         var newName = ConvertToPascalCase(methodDeclaration.Identifier.ValueText);
-        if (!SyntaxFacts.IsValidIdentifier(newName) || SyntaxFacts.GetKeywordKind(newName) != SyntaxKind.None)
+        if (!IsUsableName(newName))
         {
             return; // "_404_X" would start with a digit, and "_" or "__" leaves nothing
         }
@@ -244,6 +263,9 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
 
         return newSolution;
     }
+
+    private static bool IsUsableName(string name) =>
+        SyntaxFacts.IsValidIdentifier(name) && SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None;
 
     private static string ConvertToPascalCase(string name)
     {
