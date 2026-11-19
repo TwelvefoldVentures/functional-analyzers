@@ -766,22 +766,6 @@ public class Sample
             Right: value => Prelude.Right<Error, int>(value));
 }");
 
-    // A log call in a lambda the handler only stores, or returns, doesn't run when the Left is handed on.
-    [Theory]
-    [InlineData("System.Action log = () => _logger.LogWarning(\"Failure\");")]
-    [InlineData("System.Action log = delegate { _logger.LogWarning(\"Failure\"); };")]
-    public Task ReportsWhenTheOnlyLogCallIsInAStoredLambda(string statement) =>
-        VerifyDiagnosticAsync(Usings + Program + @"
-    public Either<Error, int> Handle(Either<Error, int> result) =>
-        result.Match(
-            Left: left =>
-            {
-                " + statement + @"
-                return [|Prelude.Left<Error, int>(left)|];
-            },
-            Right: value => Prelude.Right<Error, int>(value));
-}");
-
     // A lambda passed to a call is the callee's to run, as a nested Match handler is; a local function runs
     // where the handler calls it. Both count.
     [Theory]
@@ -858,24 +842,6 @@ public class Sample
             Right: value => Prelude.Right<Error, int>(value));
 }");
 
-    // Calling another delegate, or only naming the stored one, doesn't run the log call.
-    [Theory]
-    [InlineData("System.Action other = () => { }; other();")]
-    [InlineData("System.Action copy = log;")]
-    [InlineData("_ = nameof(log);")]
-    public Task ReportsWhenTheStoredLambdaThatLogsIsNotCalled(string statement) =>
-        VerifyDiagnosticAsync(Usings + Program + @"
-    public Either<Error, int> Handle(Either<Error, int> result) =>
-        result.Match(
-            Left: left =>
-            {
-                System.Action log = () => _logger.LogWarning(""Failure"");
-                " + statement + @"
-                return [|Prelude.Left<Error, int>(left)|];
-            },
-            Right: value => Prelude.Right<Error, int>(value));
-}");
-
     // PR #21 re-review: a lambda invoked on the spot runs with the handler.
     [Theory]
     [InlineData("((System.Action)(() => _logger.LogWarning(\"Failure\")))();")]
@@ -888,22 +854,6 @@ public class Sample
             {
                 " + statement + @"
                 return Prelude.Left<Error, int>(left);
-            },
-            Right: value => Prelude.Right<Error, int>(value));
-}");
-
-    // PR #21 re-review: a call to the stored lambda counts only when that call itself runs with the handler, not
-    // when it sits in another stored lambda that is never called.
-    [Fact]
-    public Task ReportsWhenTheStoredLambdaIsOnlyCalledFromALambdaThatNeverRuns() =>
-        VerifyDiagnosticAsync(Usings + Program + @"
-    public Either<Error, int> Handle(Either<Error, int> result) =>
-        result.Match(
-            Left: left =>
-            {
-                System.Action log = () => _logger.LogWarning(""Failure"");
-                System.Action later = () => log();
-                return [|Prelude.Left<Error, int>(left)|];
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
@@ -923,28 +873,6 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
-
-    // A lambda that calls itself is code that doesn't compile (CS0165), and the analyzer must still finish on it.
-    [Fact]
-    public async Task FinishesOnALambdaThatCallsItself()
-    {
-        var diagnostics = await DiagnosticRunner.GetDiagnosticsWithLanguageExtAsync(new MatchWithoutLoggingAnalyzer(), @"
-using LanguageExt;
-using LanguageExt.Common;
-public class Sample
-{
-    public Either<Error, int> Handle(Either<Error, int> result) =>
-        result.Match(
-            Left: left =>
-            {
-                System.Action log = () => log();
-                return Prelude.Left<Error, int>(left);
-            },
-            Right: value => Prelude.Right<Error, int>(value));
-}").ConfigureAwait(true);
-
-        Assert.Single(diagnostics);
-    }
 
     // PR #21 round 3: a stored lambda that calls another stored lambda, both called, runs the log call.
     [Fact]
@@ -982,25 +910,6 @@ public class Sample
             Right: value => Prelude.Right<Error, int>(value));
 }");
 
-    // PR #21 round 5: a local function counts like a stored lambda, only when the handler calls it, or passes it
-    // to a call, from code that itself runs.
-    [Theory]
-    [InlineData("void Log() => _logger.LogWarning(\"Failure\");")]
-    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); System.Action later = () => Log();")]
-    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); void Later() => Log();")]
-    [InlineData("System.Action log = () => _logger.LogWarning(\"Failure\"); void Later() => log();")]
-    public Task ReportsWhenTheLocalFunctionThatLogsNeverRuns(string statements) =>
-        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyDiagnosticAsync(Usings + Program + @"
-    public Either<Error, int> Handle(Either<Error, int> result) =>
-        result.Match(
-            Left: left =>
-            {
-                " + statements + @"
-                return [|Prelude.Left<Error, int>(left)|];
-            },
-            Right: value => Prelude.Right<Error, int>(value));
-}", "TFP002", "CS8321");
-
     [Theory]
     [InlineData("void Log() => _logger.LogWarning(\"Failure\"); Log();")]
     [InlineData("void Log() => _logger.LogWarning(\"Failure\"); void Later() => Log(); Later();")]
@@ -1015,6 +924,39 @@ public class Sample
             Left: left =>
             {
                 " + statements + @"
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #21 round 6: a log call anywhere in the handler counts, whatever delegate shape it sits in. Following
+    // each shape (generic local functions, assigned lambdas, method-group copies) kept warning on code that logs.
+    [Theory]
+    [InlineData("void Log<T>() => _logger.LogWarning(\"Failure\"); Log<int>();")]
+    [InlineData("System.Action log; log = () => _logger.LogWarning(\"Failure\"); log();")]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); System.Action copy = Log; copy();")]
+    public Task DoesNotReportWhenALogCallInANestedFunctionRuns(string statements) =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                " + statements + @"
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // Known limit (TFP002.md): a log call in a lambda that never runs counts as well. Pinned so a change to it is
+    // a decision, not an accident.
+    [Fact]
+    public Task KnownLimitALogCallInALambdaThatNeverRunsCounts() =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                System.Action log = () => _logger.LogWarning(""Failure"");
                 return Prelude.Left<Error, int>(left);
             },
             Right: value => Prelude.Right<Error, int>(value));
