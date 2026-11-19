@@ -843,6 +843,8 @@ public class Sample
     [InlineData("log?.Invoke();")]
     [InlineData("(log).Invoke();")]
     [InlineData("((System.Action)log)();")]
+    [InlineData("log!();")]
+    [InlineData("log!.Invoke();")]
     public Task DoesNotReportWhenTheHandlerCallsTheStoredLambdaThatLogs(string call) =>
         VerifyNoDiagnosticAsync(Usings + Program + @"
     public Either<Error, int> Handle(Either<Error, int> result) =>
@@ -975,6 +977,44 @@ public class Sample
             {
                 System.Action logIt = () => _logger.LogWarning(""Failure"");
                 Run(logIt);
+                return Prelude.Left<Error, int>(left);
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    // PR #21 round 5: a local function counts like a stored lambda, only when the handler calls it, or passes it
+    // to a call, from code that itself runs.
+    [Theory]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\");")]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); System.Action later = () => Log();")]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); void Later() => Log();")]
+    [InlineData("System.Action log = () => _logger.LogWarning(\"Failure\"); void Later() => log();")]
+    public Task ReportsWhenTheLocalFunctionThatLogsNeverRuns(string statements) =>
+        AnalyzerVerifier<MatchWithoutLoggingAnalyzer, MatchWithoutLoggingCodeFixProvider>.VerifyDiagnosticAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                " + statements + @"
+                return [|Prelude.Left<Error, int>(left)|];
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}", "TFP002", "CS8321");
+
+    [Theory]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); Log();")]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); void Later() => Log(); Later();")]
+    [InlineData("void Log() => _logger.LogWarning(\"Failure\"); Run(Log);")]
+    [InlineData("System.Action log = () => _logger.LogWarning(\"Failure\"); void Later() => log(); Later();")]
+    public Task DoesNotReportWhenTheLocalFunctionThatLogsIsCalled(string statements) =>
+        VerifyNoDiagnosticAsync(Usings + Program + @"
+    private static void Run(System.Action action) => action();
+
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                " + statements + @"
                 return Prelude.Left<Error, int>(left);
             },
             Right: value => Prelude.Right<Error, int>(value));

@@ -175,10 +175,9 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 
     /// <summary>
     /// True when the function calls a logging method where it runs as part of the handler: in the handler itself,
-    /// in a local function (the handler is what calls it), in a lambda the handler passes to a call (a nested
-    /// Match handler, a callback), in a lambda it invokes on the spot, or in a lambda it stores in a local and then
-    /// calls. A lambda that is stored and never called, or returned, may never run, so a log call in it doesn't
-    /// count.
+    /// in a lambda the handler passes to a call (a nested Match handler, a callback) or invokes on the spot, or in
+    /// a lambda it stores in a local, or a local function, that it then calls or passes to a call. A lambda or local
+    /// function that is never called, or a returned lambda, may never run, so a log call in it doesn't count.
     /// </summary>
     private static bool HasLogging(AnonymousFunctionExpressionSyntax function, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         function.Body
@@ -198,10 +197,17 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         CancellationToken cancellationToken) =>
         node.Ancestors()
             .TakeWhile(ancestor => ancestor != function)
-            .OfType<AnonymousFunctionExpressionSyntax>()
-            .All(lambda => IsPassedToACall(lambda)
-                || IsInvokedOnTheSpot(lambda)
-                || IsStoredAndCalled(lambda, function, semanticModel, visited, cancellationToken));
+            .All(ancestor => ancestor switch
+            {
+                AnonymousFunctionExpressionSyntax lambda => IsPassedToACall(lambda)
+                    || IsInvokedOnTheSpot(lambda)
+                    || (StoredIn(lambda, semanticModel, cancellationToken) is { } local
+                        && IsUsedWhereItRuns(lambda, local, function, semanticModel, visited, cancellationToken)),
+                LocalFunctionStatementSyntax localFunction =>
+                    semanticModel.GetDeclaredSymbol(localFunction, cancellationToken) is { } method
+                    && IsUsedWhereItRuns(localFunction, method, function, semanticModel, visited, cancellationToken),
+                _ => true,
+            });
 
     /// <summary>True when the lambda is an argument, through parentheses and casts.</summary>
     private static bool IsPassedToACall(AnonymousFunctionExpressionSyntax lambda) =>
@@ -221,24 +227,32 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// True when the lambda initializes a local (<c>Action log = () => …;</c>) that the handler then calls
-    /// (<c>log()</c>, <c>log.Invoke()</c>, <c>log?.Invoke()</c>) or passes to a call (<c>Retry(log)</c>), where that
-    /// use itself runs with the handler, not inside another stored lambda that is never called. Only the local's
-    /// own initializer is followed, not a later assignment or a copy.
+    /// The local a lambda initializes (<c>Action log = () => …;</c>), or null. Only the local's own initializer is
+    /// followed, not a later assignment or a copy.
     /// </summary>
-    /// <param name="visited">The stored lambdas on the current path. A lambda that is reached again through its
-    /// own uses (one that calls itself: code that doesn't compile, but is analyzed while it is typed) ends that
-    /// path; a lambda reached again on another path is checked again.</param>
-    private static bool IsStoredAndCalled(
-        AnonymousFunctionExpressionSyntax lambda,
+    private static ILocalSymbol? StoredIn(AnonymousFunctionExpressionSyntax lambda, SemanticModel semanticModel, CancellationToken cancellationToken) =>
+        OutermostWrapper(lambda).Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+            ? semanticModel.GetDeclaredSymbol(declarator, cancellationToken) as ILocalSymbol
+            : null;
+
+    /// <summary>
+    /// True when the handler calls <paramref name="target"/> (a local holding the lambda, or a local function)
+    /// or passes it to a call, where that use itself runs with the handler: not inside another stored lambda or
+    /// local function that is never called.
+    /// </summary>
+    /// <param name="function">The handler.</param>
+    /// <param name="visited">The lambdas and local functions on the current path. One that is reached again through
+    /// its own uses (it calls itself; for a lambda, code that doesn't compile but is analyzed while typed) ends that
+    /// path; one reached again on another path is checked again.</param>
+    private static bool IsUsedWhereItRuns(
+        SyntaxNode declaration,
+        ISymbol target,
         AnonymousFunctionExpressionSyntax function,
         SemanticModel semanticModel,
         HashSet<SyntaxNode> visited,
         CancellationToken cancellationToken)
     {
-        if (OutermostWrapper(lambda).Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
-            || semanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not ILocalSymbol local
-            || !visited.Add(lambda))
+        if (!visited.Add(declaration))
         {
             return false;
         }
@@ -247,22 +261,23 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         {
             return function.Body.DescendantNodes()
                 .OfType<IdentifierNameSyntax>()
-                .Where(name => name.Identifier.ValueText == local.Name)
+                .Where(name => name.Identifier.ValueText == target.Name)
                 .Select(name => UseThatRuns(name, semanticModel, cancellationToken))
                 .Any(use => use is not null
-                    && SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(use.Value.Name, cancellationToken).Symbol, local)
+                    && SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(use.Value.Name, cancellationToken).Symbol, target)
                     && RunsWithHandler(use.Value.Node, function, semanticModel, visited, cancellationToken));
         }
         finally
         {
-            visited.Remove(lambda);
+            visited.Remove(declaration);
         }
     }
 
     /// <summary>
-    /// For a use of a delegate local that runs it, the node whose position says whether it runs with the handler:
-    /// the call for <c>log()</c>, <c>log.Invoke()</c> and <c>log?.Invoke()</c>, the argument for <c>Retry(log)</c>,
-    /// also through parentheses and casts (<c>(log).Invoke()</c>, <c>((Action)log)()</c>). Null for any other use:
+    /// For a use of a delegate local or a local function that runs it, the node whose position says whether it runs
+    /// with the handler: the call for <c>log()</c>, <c>log.Invoke()</c> and <c>log?.Invoke()</c>, the argument for
+    /// <c>Retry(log)</c>, also through parentheses, casts and <c>!</c> (<c>(log).Invoke()</c>,
+    /// <c>((Action)log)()</c>, <c>log!()</c>). Null for any other use:
     /// a copy, a comparison, or <c>nameof(log)</c>, which only names it.
     /// </summary>
     private static (IdentifierNameSyntax Name, SyntaxNode Node)? UseThatRuns(
@@ -291,9 +306,11 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         invocation.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" }
         && semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol is null;
 
+    /// <summary>The outermost expression that is still the same value: through parentheses, casts and <c>!</c>.</summary>
     private static SyntaxNode OutermostWrapper(SyntaxNode node)
     {
-        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax
+            || node.Parent is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
         {
             node = node.Parent;
         }
