@@ -30,7 +30,9 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeMatchInvocation(SyntaxNodeAnalysisContext context)
     {
-        if (context.Node is not InvocationExpressionSyntax invocation)
+        // The name as written first: every call in the compilation comes through here, and only a few are
+        // called Match. A method's name can't be aliased, so the name written is the name bound.
+        if (context.Node is not InvocationExpressionSyntax invocation || !IsMatchName(CalledName(invocation)))
         {
             return;
         }
@@ -41,20 +43,11 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var arguments = invocation.ArgumentList.Arguments;
-        foreach (var argument in arguments)
+        foreach (var argument in invocation.ArgumentList.Arguments)
         {
-            // Left: (e => …) and Left: (Func<…>)(e => …) pass a lambda too.
-            var expression = argument.Expression;
-            while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-            {
-                expression = expression is ParenthesizedExpressionSyntax parenthesized
-                    ? parenthesized.Expression
-                    : ((CastExpressionSyntax)expression).Expression;
-            }
-
-            // A lambda, or an anonymous method: "delegate (Error e) { return Left(e); }".
-            if (expression is not AnonymousFunctionExpressionSyntax function)
+            // A lambda, or an anonymous method ("delegate (Error e) { return Left(e); }"). Left: (e => …) and
+            // Left: (Func<…>)(e => …) pass one too.
+            if (WithoutParenthesesOrCasts(argument.Expression) is not AnonymousFunctionExpressionSyntax function)
             {
                 continue;
             }
@@ -110,24 +103,25 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    private static IEnumerable<ExpressionSyntax> GetReturnExpressions(AnonymousFunctionExpressionSyntax function)
-    {
-        switch (function.Body)
+    /// <summary>
+    /// What the function returns: its expression body, or the operand of every <c>return</c> in its block, also
+    /// one inside an <c>if</c>, a <c>switch</c>, a loop or a <c>try</c>. A <c>return</c> inside a nested lambda or
+    /// local function returns from that function and isn't counted.
+    /// </summary>
+    private static IEnumerable<ExpressionSyntax> GetReturnExpressions(AnonymousFunctionExpressionSyntax function) =>
+        function.Body switch
         {
-            case ExpressionSyntax expression:
-                yield return expression;
-                break;
-            case BlockSyntax block:
-                foreach (var expression in block.Statements
-                             .OfType<ReturnStatementSyntax>()
-                             .Select(statement => statement.Expression)
-                             .Where(expression => expression is not null))
-                {
-                    yield return expression!;
-                }
-                break;
-        }
-    }
+            ExpressionSyntax expression => new[] { expression },
+            BlockSyntax block => OwnNodes(block)
+                .OfType<ReturnStatementSyntax>()
+                .Select(statement => statement.Expression)
+                .OfType<ExpressionSyntax>(),
+            _ => Enumerable.Empty<ExpressionSyntax>(),
+        };
+
+    /// <summary>The nodes of a function body, without the bodies of the lambdas and local functions in it.</summary>
+    private static IEnumerable<SyntaxNode> OwnNodes(SyntaxNode body) =>
+        body.DescendantNodes(node => node == body || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax));
 
     /// <summary>
     /// The values an expression can return, looking through parentheses, casts, the null-forgiving <c>!</c>, the
@@ -169,12 +163,37 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             _ => false,
         };
 
+    /// <summary>
+    /// True when the function calls a logging method where it runs as part of the handler: in the handler itself,
+    /// in a local function (the handler is what calls it), or in a lambda the handler passes to a call (a nested
+    /// Match handler, a callback). A lambda that is stored or returned instead may never run, so a log call in it
+    /// doesn't count.
+    /// </summary>
     private static bool HasLogging(AnonymousFunctionExpressionSyntax function, SemanticModel semanticModel, CancellationToken cancellationToken) =>
         function.Body
             .DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
+            .Where(invocation => RunsWithHandler(invocation, function))
             .Select(invocation => semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol)
             .Any(methodSymbol => methodSymbol is not null && IsLoggingMethod(methodSymbol));
+
+    private static bool RunsWithHandler(SyntaxNode node, AnonymousFunctionExpressionSyntax function) =>
+        node.Ancestors()
+            .TakeWhile(ancestor => ancestor != function)
+            .OfType<AnonymousFunctionExpressionSyntax>()
+            .All(IsPassedToACall);
+
+    /// <summary>True when the lambda is an argument, through parentheses and casts.</summary>
+    private static bool IsPassedToACall(AnonymousFunctionExpressionSyntax lambda)
+    {
+        SyntaxNode node = lambda;
+        while (node.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+        {
+            node = node.Parent;
+        }
+
+        return node.Parent is ArgumentSyntax;
+    }
 
     /// <summary>
     /// True when a <c>// TFP002</c> comment belongs to the argument: inside the function, or on the lines above the
@@ -196,7 +215,20 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
         argument.GetLeadingTrivia()
             .Concat(function.DescendantTrivia().Where(trivia => !BelongsToNestedHandler(trivia, function)))
             .Any(trivia => (trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia))
-                && trivia.ToString().Contains("TFP002", StringComparison.Ordinal));
+                && StartsWithRuleId(trivia.ToString()));
+
+    /// <summary>
+    /// True when the comment's text, after its slashes and white space, starts with the word "TFP002":
+    /// "// TFP002", "//TFP002: logged upstream", "/// TFP002 - …". A comment that only mentions the rule further
+    /// on ("// See TFP002.md", "// not TFP002-safe") or names another one ("// TFP0021") doesn't count.
+    /// </summary>
+    private static bool StartsWithRuleId(string comment)
+    {
+        const string ruleId = RuleIdentifiers.MatchWithoutLogging;
+        var text = comment.TrimStart('/', ' ', '\t');
+        return text.StartsWith(ruleId, StringComparison.Ordinal)
+            && (text.Length == ruleId.Length || !(char.IsLetterOrDigit(text[ruleId.Length]) || text[ruleId.Length] == '_'));
+    }
 
     /// <summary>
     /// True when the trivia sits in an argument of a Match call inside <paramref name="function"/> that passes a
@@ -209,25 +241,37 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
             .OfType<ArgumentSyntax>()
             .Any(IsHandlerArgument);
 
-    private static bool IsHandlerArgument(ArgumentSyntax argument)
-    {
-        var expression = argument.Expression;
-        while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-        {
-            expression = expression is ParenthesizedExpressionSyntax parenthesized
-                ? parenthesized.Expression
-                : ((CastExpressionSyntax)expression).Expression;
-        }
+    private static bool IsHandlerArgument(ArgumentSyntax argument) =>
+        WithoutParenthesesOrCasts(argument.Expression) is AnonymousFunctionExpressionSyntax
+        && argument.Parent?.Parent is InvocationExpressionSyntax invocation
+        && IsMatchName(CalledName(invocation));
 
-        return expression is AnonymousFunctionExpressionSyntax
-            && argument.Parent?.Parent is InvocationExpressionSyntax invocation
-            && invocation.Expression switch
+    /// <summary>The name a call is written with: <c>Match</c> in <c>x.Match(…)</c>, <c>x?.Match(…)</c>, <c>Match(…)</c>.</summary>
+    private static string? CalledName(InvocationExpressionSyntax invocation) =>
+        WithoutParenthesesOrCasts(invocation.Expression) switch
+        {
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
+            MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
+            SimpleNameSyntax name => name.Identifier.ValueText,
+            _ => null,
+        };
+
+    private static ExpressionSyntax WithoutParenthesesOrCasts(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            switch (expression)
             {
-                MemberAccessExpressionSyntax memberAccess => IsMatchName(memberAccess.Name.Identifier.ValueText),
-                MemberBindingExpressionSyntax memberBinding => IsMatchName(memberBinding.Name.Identifier.ValueText),
-                SimpleNameSyntax name => IsMatchName(name.Identifier.ValueText),
-                _ => false,
-            };
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    continue;
+                case CastExpressionSyntax cast:
+                    expression = cast.Expression;
+                    continue;
+                default:
+                    return expression;
+            }
+        }
     }
 
     /// <summary>
@@ -235,7 +279,7 @@ public sealed class MatchWithoutLoggingAnalyzer : DiagnosticAnalyzer
     /// <c>MatchUnsafe</c> and Prelude's <c>match</c> and <c>matchUnsafe</c>. (<c>MatchAsync</c> isn't: its
     /// handlers can be async lambdas, which return a task of the Left.)
     /// </summary>
-    private static bool IsMatchName(string name) =>
+    private static bool IsMatchName(string? name) =>
         name is "Match" or "MatchUnsafe" or "match" or "matchUnsafe";
 
     /// <summary>

@@ -198,8 +198,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         }
         else
         {
+            // The return has to sit in a list of statements (a block or a switch section) to get one in front of
+            // it. "if (c) return Left(e);" has none, and the fix doesn't build a block around it.
             var statement = leftExpression.FirstAncestorOrSelf<StatementSyntax>();
-            if (statement is null)
+            if (statement?.Parent is not (BlockSyntax or SwitchSectionSyntax))
             {
                 return null;
             }
@@ -298,18 +300,10 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     /// <summary>Each comment in <paramref name="trivia"/> on its own line at <paramref name="indent"/>.</summary>
     private static SyntaxTriviaList CommentLines(SyntaxTriviaList trivia, string indent, SyntaxTrivia endOfLine) =>
         SyntaxFactory.TriviaList(trivia
-            .Where(IsComment)
+            .Where(SyntaxShapes.IsComment)
             .SelectMany(comment => comment.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
                 ? new[] { SyntaxFactory.Whitespace(indent), comment } // "/// …" ends with its own line break
                 : new[] { SyntaxFactory.Whitespace(indent), comment, endOfLine }));
-
-    /// <summary>A comment of any kind. "///" and "/** */" are documentation-comment trivia when the parser reads
-    /// doc comments, wherever they stand.</summary>
-    private static bool IsComment(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)
-        || trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia)
-        || trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia);
 
     private static int LastIndexOfDirective(SyntaxTriviaList trivia)
     {
@@ -328,7 +322,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
     {
         for (var i = trivia.Count - 1; i >= 0; i--)
         {
-            if (IsComment(trivia[i]))
+            if (SyntaxShapes.IsComment(trivia[i]))
             {
                 return i;
             }
@@ -639,7 +633,8 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         return unit.WithUsings(unit.Usings.Add(directive.WithLeadingTrivia(leading.Take(headerEnd))));
     }
 
-    private static List<DirectiveTriviaSyntax> ConditionalDirectives(CompilationUnitSyntax unit) =>
+    /// <summary>Every directive in the file, in order; <see cref="OpenConditionals"/> picks out the #if groups.</summary>
+    private static List<DirectiveTriviaSyntax> DirectivesIn(CompilationUnitSyntax unit) =>
         unit.DescendantTrivia()
             .Where(trivia => trivia.IsDirective)
             .Select(trivia => (DirectiveTriviaSyntax)trivia.GetStructure()!)
@@ -660,7 +655,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
         UsingDirectiveSyntax directive,
         Layout layout)
     {
-        var conditionals = ConditionalDirectives(unit);
+        var directives = DirectivesIn(unit);
 
         int Order(string left, string right)
         {
@@ -676,7 +671,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             .Where(candidate => candidate is { Alias: null, Name: not null } && candidate.StaticKeyword == default && candidate.GlobalKeyword == default)
             .ToList();
         var sorted = plain.Count > 0
-            && plain.All(candidate => OpenConditionals(conditionals, candidate.SpanStart) == 0)
+            && plain.All(candidate => OpenConditionals(directives, candidate.SpanStart) == 0)
             && plain.Zip(plain.Skip(1), (first, second) => Order(first.Name!.ToString(), second.Name!.ToString()) <= 0).All(inOrder => inOrder);
         if (sorted)
         {
@@ -707,7 +702,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
             // The new using lands in front of the next one's leading trivia. When an #if group is still open
             // there ("#if X / using static Y; / #endif / using Z;"), that place is inside the group; the using
             // then goes to the end, as for unsorted usings.
-            if (OpenConditionals(conditionals, next.FullSpan.Start) == 0)
+            if (OpenConditionals(directives, next.FullSpan.Start) == 0)
             {
                 if (!layout.SeparateImportGroups)
                 {
@@ -725,7 +720,7 @@ public sealed class MatchWithoutLoggingCodeFixProvider : CodeFixProvider
 
         for (var i = usings.Count - 1; i >= 0; i--)
         {
-            if (OpenConditionals(conditionals, usings[i].SpanStart) == 0)
+            if (OpenConditionals(directives, usings[i].SpanStart) == 0)
             {
                 return usings.Insert(i + 1, directive.WithLeadingTrivia(Indentation(usings[i])));
             }
