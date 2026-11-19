@@ -50,6 +50,22 @@ jobs:
             echo "Tag $TAG does not match project version $version" >&2
             exit 1
           fi
+      # Release tracking: the rules in this release move from AnalyzerReleases.Unshipped.md to a
+      # "## Release <version>" section of AnalyzerReleases.Shipped.md before the tag. The build
+      # (RS2000-RS2008) checks both files against the descriptors; this checks the move was made.
+      - name: Release tracking must list this version as shipped
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          dir=src/Twelvefold.FunctionalAnalyzers
+          if ! grep -qx "## Release ${TAG#v}" "$dir/AnalyzerReleases.Shipped.md"; then
+            echo "AnalyzerReleases.Shipped.md has no '## Release ${TAG#v}' section." >&2
+            exit 1
+          fi
+          if grep -qE '^[A-Z]+[0-9]+ *\|' "$dir/AnalyzerReleases.Unshipped.md"; then
+            echo "AnalyzerReleases.Unshipped.md still lists rules; move them to Shipped.md under '## Release ${TAG#v}'." >&2
+            exit 1
+          fi
       # Each runtime is tested with its own SDK, the same pairing as CI's matrix.
       - name: Test (both LanguageExt versions, both runtimes)
         run: |

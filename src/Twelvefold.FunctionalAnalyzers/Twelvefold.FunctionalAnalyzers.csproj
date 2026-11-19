@@ -12,7 +12,7 @@
          RS2003: Release tracking can't discover analyzers during local builds
          (IncludeBuildOutput=false). Analyzers are properly found when consumed
          as a NuGet package. -->
-    <NoWarn>$(NoWarn);RS1038;RS2003</NoWarn>
+    <NoWarn>$(NoWarn);RS1038</NoWarn>
     <AssemblyTitle>Twelvefold Functional Analyzer Rules</AssemblyTitle>
     <Description>Roslyn analyzers and code fixes for C# written with LanguageExt (v4 and v5): no throw where a method returns Either, Option or Fin; log before passing a Left on from Match; await instead of blocking on a task of a LanguageExt type.</Description>
     <PackageReleaseNotes>First public release: TFP001, TFP002 and TFP003 for code written with LanguageExt v4 or v5, each with a code fix, and TFT001 for test method names (off by default). What each rule reports and what its fix does: https://github.com/TwelvefoldVentures/functional-analyzers/blob/main/CHANGELOG.md</PackageReleaseNotes>
