@@ -293,4 +293,12 @@ public class SecondTests
     [Xunit.Fact]
     public void AddsItem() { }
 }");
+
+    // PR #21 review: the Fix All provider rebuilds the request, and a rebuilt request can't carry the span that
+    // "Fix all in containing member/type" needs (FixAllContext doesn't expose it). Those scopes aren't offered.
+    [Fact]
+    public void FixAllOffersOnlyScopesThatDoNotNeedTheRequestSpan() =>
+        Assert.Equal(
+            new[] { Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Document, Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Project, Microsoft.CodeAnalysis.CodeFixes.FixAllScope.Solution },
+            new TestMethodNamingCodeFixProvider().GetFixAllProvider()!.GetSupportedFixAllScopes());
 }

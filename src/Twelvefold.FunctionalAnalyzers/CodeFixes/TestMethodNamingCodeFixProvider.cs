@@ -32,8 +32,12 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
     {
         public static readonly UniqueNamesFixAll Instance = new();
 
+        /// <summary>
+        /// Not "containing member" or "containing type": those need the span of the request, which a rebuilt
+        /// request can't carry (FixAllContext doesn't expose it), so they would fix the whole document instead.
+        /// </summary>
         public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
-            WellKnownFixAllProviders.BatchFixer.GetSupportedFixAllScopes();
+            new[] { FixAllScope.Document, FixAllScope.Project, FixAllScope.Solution };
 
         public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext)
         {
