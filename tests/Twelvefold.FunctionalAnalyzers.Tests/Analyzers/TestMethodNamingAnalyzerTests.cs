@@ -221,6 +221,49 @@ public class SampleTests
     public void RemovesItem() { }
 }");
 
+    // A partial class spans files, and Fix All over the project sees both parts: the method in the first file gets
+    // the name, wherever the batch fixer starts.
+    [Fact]
+    public Task FixAllInProjectRenamesOnlyTheFirstOfTwoMethodsInAPartialClass() =>
+        FixAllVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>.VerifyFixAllInProjectAsync(
+            new[]
+            {
+                FrameworkStubs + @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void Adds_Item() { }
+}",
+                @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void Adds_item() { }
+
+    [Xunit.Fact]
+    public void Removes_Item() { }
+}",
+            },
+            "Rename to 'AddsItem'",
+            new[]
+            {
+                FrameworkStubs + @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+}",
+                @"
+public partial class SampleTests
+{
+    [Xunit.Fact]
+    public void Adds_item() { }
+
+    [Xunit.Fact]
+    public void RemovesItem() { }
+}",
+            });
+
     // The same names in two classes don't clash.
     [Fact]
     public Task FixAllRenamesTheSameNameInTwoClasses() =>
