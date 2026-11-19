@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "fix/review-findings",
+  "mergeBase": "2a9214f920b17dd00b9b48dea5bede558f7f0232",
+  "head": "e7565d69953d6bdf7cce003d118ec68b27c01603",
+  "pathCount": 31,
+  "pathDigest": "ae72f815fef2693cb84100167711d3446ce47ea957254929546af6b5e0d4aeca",
+  "diffDigest": "b75621be46300fa5e16bc1319fa79fb820e1fd84da875008d4755a95ce4610e8",
+  "reviewedAt": "2026-11-19T11:45:14-06:00",
+  "independenceMode": "inline-fallback",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "covered",
+      "evidence": [
+        "TestMethodNamingCodeFixProvider.FirstOfEachName: the held-back set is computed once from every TFT001 diagnostic in the Fix All scope, ordered by file path then position",
+        "TestMethodNamingAnalyzerTests.FixAllInProjectRenamesOnlyTheFirstOfTwoMethodsInAPartialClass exercises the cross-document aggregate",
+        "MatchWithoutLoggingAnalyzer.LeftReturns: the fix's eligibility is derived from every Left return of the handler, not the reported one",
+        "MatchWithoutLoggingAnalyzerTests.NoCodeFixWhenAnotherLeftOfTheHandlerCannotBeLogged covers a constituent that cannot be fixed"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "src/Twelvefold.FunctionalAnalyzers/CodeFixes/MatchWithoutLoggingCodeFixProvider.cs",
+          "lens": "product",
+          "tier": "should-fix",
+          "claim": "With every return now checked, the fix logged only the reported Left; one log call silences the whole handler, so a second Left return stayed unlogged and unreported. Fixed in 0771a9c: the fix logs before every Left return or offers nothing.",
+          "resolved": true
+        },
+        {
+          "path": "tests/Twelvefold.FunctionalAnalyzers.Tests/Verifiers/FixAllVerifier.cs",
+          "lens": "tests",
+          "tier": "should-fix",
+          "claim": "TFT001 Fix All was tested on one document only, so the project-scope path across partial-class files was unverified. Fixed in e7565d6 with a multi-document Fix All test that fails with the plain batch fixer.",
+          "resolved": true
+        }
+      ],
+      "limitations": "A project whose compilation is unavailable holds back nothing; Roslyn always has one for C# projects."
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "Release tracking: RS2000-RS2008 from Microsoft.CodeAnalysis.Analyzers verify AnalyzerReleases.*.md against the descriptors; checked by making a severity wrong (RS2001 fired)",
+        "eng/smoke.sh: CS9057 and the rule counts come from the Roslyn 4.12 compiler's own output; the 4.11 compiler was checked to reject the analyzer",
+        "Tests that the new behavior needs failed first; the TFT001 Fix All tests fail with the plain batch fixer (mutation check)"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "This ledger is a self-attestation from an inline pass; the post-push AI review is the independent check."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "covered",
+      "evidence": [
+        "eng/smoke.sh: the csc wrapper lives in a mktemp directory removed by an EXIT trap on every exit path",
+        "eng/smoke.sh: eng/smoke/.packages and bin/obj are removed per LanguageExt leg and are gitignored",
+        "Code fixes and CompileCheck create no files; Fix All providers hold only in-memory state"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "FirstOfEachName identity is (containing type, new name); overloads that would share a name are held back on purpose and the TFT001 doc says so",
+        "Diagnostic key is (syntax tree, span start), unique per TFT001 diagnostic since each is on a method identifier",
+        "MatchWithoutLoggingCodeFixProvider: return statements are de-duplicated before insertion (two Lefts in one ?: share a statement but are refused as branches)"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "Treating overloads as one name is conservative: a valid rename can wait for a second Fix All run."
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "Release tracking was disarmed (descriptors as properties, RS2003 suppressed); now armed: descriptors are fields, RS2003 on, and a wrong row fails the build",
+        "release.yml build job refuses a tag without a '## Release X.Y.Z' section and with rows left in Unshipped.md; exercised locally both ways; publish needs build",
+        "Roslyn floor leg runs in eng/smoke.sh, which ci.yml's package job (pull_request) and release.yml both invoke; fails on CS9057 or a rule that stops firing"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "Reverting descriptors to properties after release would surface as RS2003; before release it surfaces as RS2002."
+    }
+  ],
+  "verdict": "PASS"
+}
