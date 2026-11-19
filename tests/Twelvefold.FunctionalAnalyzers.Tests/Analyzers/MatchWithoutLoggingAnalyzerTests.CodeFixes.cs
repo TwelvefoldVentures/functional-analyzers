@@ -2060,4 +2060,67 @@ public class Sample
             },
             Right: value => Prelude.Right<Error, int>(value));
 }");
+
+    // PR #21 re-review: a return in a switch section gets its log line inside the section, on the case label's
+    // line when the return shares it.
+    [Fact]
+    public Task CodeFixLogsBeforeAReturnInASwitchSection() =>
+        VerifyCodeFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                switch (left.Code)
+                {
+                    case 1:
+                        return [|Prelude.Left<Error, int>(left)|];
+                    default:
+                        return Prelude.Right<Error, int>(0);
+                }
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}", Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                switch (left.Code)
+                {
+                    case 1:
+                        _logger.LogWarning(""Returning Left: {Left}"", left);
+                        return Prelude.Left<Error, int>(left);
+                    default:
+                        return Prelude.Right<Error, int>(0);
+                }
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
+
+    [Fact]
+    public Task CodeFixLogsBeforeAReturnOnTheCaseLabelLine() =>
+        VerifyCodeFixAsync(Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                switch (left.Code)
+                {
+                    case 1: return [|Prelude.Left<Error, int>(left)|];
+                    default: return Prelude.Right<Error, int>(0);
+                }
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}", Usings + Program + @"
+    public Either<Error, int> Handle(Either<Error, int> result) =>
+        result.Match(
+            Left: left =>
+            {
+                switch (left.Code)
+                {
+                    case 1: _logger.LogWarning(""Returning Left: {Left}"", left); return Prelude.Left<Error, int>(left);
+                    default: return Prelude.Right<Error, int>(0);
+                }
+            },
+            Right: value => Prelude.Right<Error, int>(value));
+}");
 }
