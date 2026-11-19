@@ -24,6 +24,8 @@ namespace NUnit.Framework
     public sealed class TestAttribute : System.Attribute { }
     public sealed class TestCaseAttribute : System.Attribute { public TestCaseAttribute(params object[] arguments) { } }
     public sealed class TestCaseAttribute<T> : System.Attribute { public TestCaseAttribute(params object[] arguments) { } }
+    public class TestCaseSourceAttribute : System.Attribute { public TestCaseSourceAttribute(string sourceName) { } }
+    public class TheoryAttribute : System.Attribute { }
 }
 namespace Microsoft.VisualStudio.TestTools.UnitTesting
 {
@@ -51,6 +53,8 @@ public class SampleTests
     [InlineData("Xunit.Theory")]
     [InlineData("NUnit.Framework.Test")]
     [InlineData("NUnit.Framework.TestCase")]
+    [InlineData("NUnit.Framework.TestCaseSource(\"Cases\")")]
+    [InlineData("NUnit.Framework.Theory")]
     [InlineData("Microsoft.VisualStudio.TestTools.UnitTesting.TestMethod")]
     [InlineData("Microsoft.VisualStudio.TestTools.UnitTesting.DataTestMethod")]
     public Task ReportsUnderscoresInTestMethodName(string attribute) =>
@@ -185,4 +189,65 @@ public class SampleTests
             "Test method 'Verbatim_Name' should not contain underscores",
             diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    // Fix All checks each rename on its own. Adds_Item and Adds_item both become AddsItem, and renaming both
+    // declared the method twice (CS0111). The first one in the file gets the name; the other keeps its diagnostic.
+    [Fact]
+    public Task FixAllRenamesOnlyTheFirstOfTwoMethodsThatGetTheSameName() =>
+        FixAllVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>.VerifyFixAllAsync(
+            FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void Adds_Item() { }
+
+    [Xunit.Fact]
+    public void Adds_item() { }
+
+    [Xunit.Fact]
+    public void Removes_Item() { }
+}",
+            "Rename to 'AddsItem'",
+            FrameworkStubs + @"
+public class SampleTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+
+    [Xunit.Fact]
+    public void Adds_item() { }
+
+    [Xunit.Fact]
+    public void RemovesItem() { }
+}");
+
+    // The same names in two classes don't clash.
+    [Fact]
+    public Task FixAllRenamesTheSameNameInTwoClasses() =>
+        FixAllVerifier<TestMethodNamingAnalyzer, TestMethodNamingCodeFixProvider>.VerifyFixAllAsync(
+            FrameworkStubs + @"
+public class FirstTests
+{
+    [Xunit.Fact]
+    public void Adds_Item() { }
+}
+
+public class SecondTests
+{
+    [Xunit.Fact]
+    public void Adds_Item() { }
+}",
+            "Rename to 'AddsItem'",
+            FrameworkStubs + @"
+public class FirstTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+}
+
+public class SecondTests
+{
+    [Xunit.Fact]
+    public void AddsItem() { }
+}");
 }

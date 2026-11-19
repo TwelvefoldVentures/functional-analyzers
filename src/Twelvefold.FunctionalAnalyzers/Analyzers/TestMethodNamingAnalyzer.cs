@@ -33,30 +33,29 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // ValueText: "@Verbatim_Name" is the method Verbatim_Name. The name is checked first: it is only text,
+        // and most methods pass, so the semantic model is asked only about the few that don't.
+        var methodName = methodDeclaration.Identifier.ValueText;
+        if (methodName.IndexOf('_') < 0 || methodDeclaration.AttributeLists.Count == 0)
+        {
+            return;
+        }
+
         // Only test methods (xUnit, NUnit, MSTest) are checked.
         if (!HasTestAttribute(context, methodDeclaration))
         {
             return;
         }
 
-        // ValueText: "@Verbatim_Name" is the method Verbatim_Name.
-        var methodName = methodDeclaration.Identifier.ValueText;
-
-        // Check if name contains underscores
-        if (ContainsUnderscores(methodName))
-        {
-            var diagnostic = Diagnostic.Create(
-                DiagnosticDescriptors.TestMethodNaming,
-                methodDeclaration.Identifier.GetLocation(),
-                methodName);
-
-            context.ReportDiagnostic(diagnostic);
-        }
+        context.ReportDiagnostic(Diagnostic.Create(
+            DiagnosticDescriptors.TestMethodNaming,
+            methodDeclaration.Identifier.GetLocation(),
+            methodName));
     }
 
     private static bool HasTestAttribute(SyntaxNodeAnalysisContext context, MethodDeclarationSyntax methodDeclaration)
     {
-        var methodSymbol = context.SemanticModel.GetDeclaredSymbol(methodDeclaration);
+        var methodSymbol = context.SemanticModel.GetDeclaredSymbol(methodDeclaration, context.CancellationToken);
         if (methodSymbol is null)
         {
             return false;
@@ -90,13 +89,9 @@ public sealed class TestMethodNamingAnalyzer : DiagnosticAnalyzer
         "Xunit.TheoryAttribute",
         "NUnit.Framework.TestAttribute",
         "NUnit.Framework.TestCaseAttribute",
+        "NUnit.Framework.TestCaseSourceAttribute",
+        "NUnit.Framework.TheoryAttribute",
         "Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute",
         "Microsoft.VisualStudio.TestTools.UnitTesting.DataTestMethodAttribute",
     };
-
-    private static bool ContainsUnderscores(string methodName)
-    {
-        return methodName.Contains('_');
-    }
-
 }

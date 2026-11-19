@@ -18,7 +18,131 @@ public sealed class TestMethodNamingCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.TestMethodNaming);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => UniqueNamesFixAll.Instance;
+
+    /// <summary>
+    /// The batch fixer, over the diagnostics whose new name no earlier one in the same type takes. Each rename is
+    /// checked on its own, against the code as it is: <c>Adds_Item</c> and <c>Adds_item</c> both pass, because
+    /// neither <c>AddsItem</c> exists yet, and renaming both declares it twice (CS0111). The first in source
+    /// order gets the name; the other keeps its diagnostic, and its own fix is then refused because the name is
+    /// taken. Overloads that would share a name are held back the same way: two renames are never judged
+    /// together.
+    /// </summary>
+    private sealed class UniqueNamesFixAll : FixAllProvider
+    {
+        public static readonly UniqueNamesFixAll Instance = new();
+
+        public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
+            WellKnownFixAllProviders.BatchFixer.GetSupportedFixAllScopes();
+
+        public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext)
+        {
+            var diagnostics = new FirstOfEachName(fixAllContext);
+            var context = fixAllContext.Document is { } document
+                ? new FixAllContext(document, fixAllContext.CodeFixProvider, fixAllContext.Scope, fixAllContext.CodeActionEquivalenceKey!, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken)
+                : new FixAllContext(fixAllContext.Project, fixAllContext.CodeFixProvider, fixAllContext.Scope, fixAllContext.CodeActionEquivalenceKey!, fixAllContext.DiagnosticIds, diagnostics, fixAllContext.CancellationToken);
+            return WellKnownFixAllProviders.BatchFixer.GetFixAsync(context);
+        }
+    }
+
+    /// <summary>
+    /// Hands out the diagnostics of the original request, without those whose new name an earlier one in the
+    /// same type already takes. Which one is earlier is decided once, over every diagnostic in the request, so
+    /// the answer doesn't depend on which document is asked first (a partial type spans several).
+    /// </summary>
+    private sealed class FirstOfEachName : FixAllContext.DiagnosticProvider
+    {
+        private readonly FixAllContext _original;
+        private readonly Lazy<Task<HashSet<(SyntaxTree Tree, int Start)>>> _held;
+
+        public FirstOfEachName(FixAllContext original)
+        {
+            _original = original;
+            _held = new Lazy<Task<HashSet<(SyntaxTree, int)>>>(HeldBackAsync);
+        }
+
+        // FixAllContext's own methods take no token (they use the original request's), so the one passed here
+        // is checked before each call.
+        public override async Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(Document document, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await WithoutHeldAsync(await _original.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false)).ConfigureAwait(false);
+        }
+
+        public override async Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await WithoutHeldAsync(await _original.GetProjectDiagnosticsAsync(project).ConfigureAwait(false)).ConfigureAwait(false);
+        }
+
+        public override async Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(Project project, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await WithoutHeldAsync(await _original.GetAllDiagnosticsAsync(project).ConfigureAwait(false)).ConfigureAwait(false);
+        }
+
+        private async Task<IEnumerable<Diagnostic>> WithoutHeldAsync(IEnumerable<Diagnostic> diagnostics)
+        {
+            var held = await _held.Value.ConfigureAwait(false);
+            return diagnostics.Where(diagnostic => !held.Contains(Key(diagnostic))).ToList();
+        }
+
+        private static (SyntaxTree Tree, int Start) Key(Diagnostic diagnostic) =>
+            (diagnostic.Location.SourceTree!, diagnostic.Location.SourceSpan.Start);
+
+        private async Task<HashSet<(SyntaxTree, int)>> HeldBackAsync()
+        {
+            var cancellationToken = _original.CancellationToken;
+            var projects = _original.Scope == FixAllScope.Solution
+                ? _original.Solution.Projects
+                : new[] { _original.Project };
+
+            var held = new HashSet<(SyntaxTree, int)>();
+            foreach (var project in projects)
+            {
+                var diagnostics = _original.Scope is FixAllScope.Document && _original.Document is { } document
+                    ? await _original.GetDocumentDiagnosticsAsync(document).ConfigureAwait(false)
+                    : await _original.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
+                var compilation = await project.GetCompilationAsync(cancellationToken).ConfigureAwait(false);
+                if (compilation is null)
+                {
+                    continue;
+                }
+
+                var claimed = new HashSet<(ISymbol Type, string Name)>(new TypeAndNameComparer());
+                foreach (var diagnostic in diagnostics
+                    .Where(diagnostic => diagnostic.Id == RuleIdentifiers.TestMethodNaming && diagnostic.Location.SourceTree is not null)
+                    .OrderBy(diagnostic => diagnostic.Location.SourceTree!.FilePath, StringComparer.Ordinal)
+                    .ThenBy(diagnostic => diagnostic.Location.SourceSpan.Start))
+                {
+                    var tree = diagnostic.Location.SourceTree!;
+                    if (!compilation.ContainsSyntaxTree(tree))
+                    {
+                        continue;
+                    }
+
+                    var root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
+                    var method = root.FindToken(diagnostic.Location.SourceSpan.Start).Parent?.FirstAncestorOrSelf<MethodDeclarationSyntax>();
+                    var type = method is null ? null : compilation.GetSemanticModel(tree).GetDeclaredSymbol(method, cancellationToken)?.ContainingType;
+                    if (method is not null && type is not null && !claimed.Add((type, ConvertToPascalCase(method.Identifier.ValueText))))
+                    {
+                        held.Add(Key(diagnostic));
+                    }
+                }
+            }
+
+            return held;
+        }
+
+        private sealed class TypeAndNameComparer : IEqualityComparer<(ISymbol Type, string Name)>
+        {
+            public bool Equals((ISymbol Type, string Name) x, (ISymbol Type, string Name) y) =>
+                SymbolEqualityComparer.Default.Equals(x.Type, y.Type) && string.Equals(x.Name, y.Name, StringComparison.Ordinal);
+
+            public int GetHashCode((ISymbol Type, string Name) obj) =>
+                (SymbolEqualityComparer.Default.GetHashCode(obj.Type) * 31) + StringComparer.Ordinal.GetHashCode(obj.Name);
+        }
+    }
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {

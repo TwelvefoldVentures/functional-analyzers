@@ -84,8 +84,10 @@ internal static class FixAllVerifier<TAnalyzer, TCodeFix>
             MetadataReference.CreateFromFile(typeof(Option<>).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(ILogger).Assembly.Location),
         });
+        // The analyzer's own rules are turned on, so one that is off by default (TFT001) reports too.
+        var enabled = new TAnalyzer().SupportedDiagnostics.ToDictionary(descriptor => descriptor.Id, _ => ReportDiagnostic.Warn);
         var project = workspace.AddProject("Test", LanguageNames.CSharp)
-            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithSpecificDiagnosticOptions(enabled))
             .WithParseOptions(new CSharpParseOptions(LanguageVersion.Preview))
             .WithMetadataReferences(references);
         return project.AddDocument("Test.cs", source);
