@@ -21,8 +21,8 @@ First public release. One package works with LanguageExt v4 (4.4.x) and v5 (5.0 
 
 ### Changed since the internal version
 These rules ran inside the Twelvefold Ventures codebase before this package. For anyone moving from that version:
-- **TFP001** now covers `Fin`, `Validation`, `Try`, `Eff`, the remaining v4 async types and the v5 types. A `throw` inside a lambda that returns a plain value is no longer flagged.
-- **TFP003** now only flags tasks whose result is a LanguageExt type. A plain `Task<int>` is out of scope; use VSTHRD002 for that.
-- **TFP002** reports in more places. A `Left` returned from inside an `if`, `switch`, loop or `try` is checked, not only a `return` at the top of the handler's block. The acknowledgment comment has to start with `TFP002`: `// logged upstream, see TFP002` no longer silences it.
+- **TFP001** now covers `Fin`, `Validation`, `Try`, `Eff`, the remaining v4 async types and the v5 types. A `throw` inside a lambda that returns a plain value is no longer flagged. The nearest function decides in both directions: a `throw` in a lambda or local function that returns a LanguageExt type is now flagged even when the member around it returns a plain type, such as `result.Match(Left: _ => throw …, Right: option => option)` in a test.
+- **TFP003** now only flags tasks whose result is a LanguageExt type. A plain `Task<int>` is out of scope; use VSTHRD002 for that. On those tasks it reports in more places: `.GetAwaiter().GetResult()` (also after `ConfigureAwait`), `?.Result` and a `Result` property pattern are flagged. The internal version matched only `.Result` and `.Wait()`.
+- **TFP002** reports in more places. A `Left` returned from inside an `if`, `switch`, loop or `try` is checked, not only a `return` at the top of the handler's block. A `Left` that is only part of the returned value is checked too (a branch of `?:` or `switch`, one side of `??`, the right-hand side of an assignment), and so are anonymous methods, a lambda in parentheses or behind a cast, and `MatchUnsafe`, `match` and `matchUnsafe`. The acknowledgment comment has to start with `TFP002`: `// logged upstream, see TFP002` no longer silences it.
 - **TFT001** is off by default and in the `Naming` category.
 - The code fixes produce LanguageExt code only. The internal version produced Twelvefold-specific helpers.
