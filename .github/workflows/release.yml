@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes to nuget.org when a version tag (v1.2.3) is pushed.
+# Publishes to nuget.org when a version tag (v1.2.3, or v1.2.3-rc.1 for a release candidate) is pushed.
 # - No API key is stored anywhere: NuGet/login exchanges this workflow's GitHub OIDC
 #   token for a short-lived key, which nuget.org only issues to this repository and
 #   this workflow file (Trusted Publishing policy on nuget.org).
@@ -53,17 +53,21 @@ jobs:
       # Release tracking: the rules in this release move from AnalyzerReleases.Unshipped.md to a
       # "## Release <version>" section of AnalyzerReleases.Shipped.md before the tag. The build
       # (RS2000-RS2008) checks both files against the descriptors; this checks the move was made.
+      # A release candidate (v1.2.3-rc.1) is checked against the section of the release it leads
+      # to, "## Release 1.2.3": release tracking rejects a prerelease version in the header (RS2007).
       - name: Release tracking must list this version as shipped
         env:
           TAG: ${{ github.ref_name }}
         run: |
           dir=src/Twelvefold.FunctionalAnalyzers
-          if ! grep -qx "## Release ${TAG#v}" "$dir/AnalyzerReleases.Shipped.md"; then
-            echo "AnalyzerReleases.Shipped.md has no '## Release ${TAG#v}' section." >&2
+          version="${TAG#v}"
+          release="${version%%-*}"
+          if ! grep -qx "## Release $release" "$dir/AnalyzerReleases.Shipped.md"; then
+            echo "AnalyzerReleases.Shipped.md has no '## Release $release' section." >&2
             exit 1
           fi
           if grep -qE '^[A-Z]+[0-9]+ *\|' "$dir/AnalyzerReleases.Unshipped.md"; then
-            echo "AnalyzerReleases.Unshipped.md still lists rules; move them to Shipped.md under '## Release ${TAG#v}'." >&2
+            echo "AnalyzerReleases.Unshipped.md still lists rules; move them to Shipped.md under '## Release $release'." >&2
             exit 1
           fi
       # Each runtime is tested with its own SDK, the same pairing as CI's matrix.
