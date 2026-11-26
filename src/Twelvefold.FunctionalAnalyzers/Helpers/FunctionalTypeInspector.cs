@@ -106,15 +106,12 @@ internal static class FunctionalTypeInspector
         symbol.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     /// <summary>
-    /// Return type of the nearest enclosing method, accessor, local function or lambda at a position.
+    /// Return type of the nearest enclosing method, accessor, local function or lambda at a position. Code in a
+    /// property is in one of its accessors (an expression-bodied property is its getter). A field or property
+    /// initializer is in none of these, and gives null.
     /// </summary>
     public static ITypeSymbol? GetEnclosingReturnType(SemanticModel semanticModel, int position, System.Threading.CancellationToken cancellationToken) =>
-        semanticModel.GetEnclosingSymbol(position, cancellationToken) switch
-        {
-            IMethodSymbol method => method.ReturnType,
-            IPropertySymbol property => property.Type,
-            _ => null,
-        };
+        semanticModel.GetEnclosingSymbol(position, cancellationToken) is IMethodSymbol method ? method.ReturnType : null;
 
     /// <summary>True when <paramref name="ns"/> is <paramref name="root"/> or a namespace below it: "LanguageExt.Common" is under "LanguageExt", "LanguageExtras" isn't.</summary>
     public static bool IsNamespaceOrBelow(string? ns, string root) =>
