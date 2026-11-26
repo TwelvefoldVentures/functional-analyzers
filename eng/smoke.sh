@@ -94,6 +94,9 @@ for lext in "${lext_versions[@]}"; do
   rm -rf "$fix_dir" && mkdir -p "$fix_dir"
   cp "$here"/smoke/{Smoke.csproj,Directory.Build.props,Directory.Packages.props,XunitStub.cs,tft001-on.globalconfig} "$fix_dir/"
   cp "$here/smoke/fixes/Fixable.cs" "$fix_dir/"
+  # Outside the repository no global.json applies, and dotnet would pick the newest SDK on the machine
+  # (a runner preinstalls several) instead of the one this run was pinned to.
+  cp "$here/../global.json" "$fix_dir/"
   sed "s#\.\./\.\./artifacts#$here/../artifacts#" "$here/smoke/nuget.config" > "$fix_dir/nuget.config"
 
   before=$(build_fixable)
