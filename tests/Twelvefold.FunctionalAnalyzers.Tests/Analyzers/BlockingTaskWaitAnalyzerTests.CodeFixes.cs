@@ -2061,4 +2061,25 @@ Console.WriteLine(result);
 " + statement + "\n",
             null,
             "CS8805");
+
+    // The fix doesn't depend on what the task holds: a task of an array of Either is awaited like any other.
+    [Fact]
+    public Task CodeFixAwaitsATaskOfATypeBuiltFromALanguageExtType() =>
+        VerifyCodeFixAsync(Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Either<Error, int>> first, Task<Either<Error, int>> second)
+    {
+        var all = Task.WhenAll(first, second)[|.Result|];
+        return all.Length;
+    }
+}", Usings + @"
+public class Sample
+{
+    public async Task<int> RunAsync(Task<Either<Error, int>> first, Task<Either<Error, int>> second)
+    {
+        var all = await Task.WhenAll(first, second);
+        return all.Length;
+    }
+}");
 }

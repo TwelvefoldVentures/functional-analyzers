@@ -50,6 +50,22 @@ internal static class FunctionalTypeInspector
         return unwrapped is not ITypeParameterSymbol && IsInLanguageExtNamespaceOrBelow(unwrapped);
     }
 
+    /// <summary>
+    /// True for a LanguageExt type (see <see cref="IsAnyLanguageExtType"/>) or a type built from one: an array of
+    /// one, or a generic type with one among its type arguments, at any depth. That covers collections and tuples
+    /// (<c>Either&lt;L, R&gt;[]</c>, <c>List&lt;Option&lt;A&gt;&gt;</c>, <c>(Fin&lt;A&gt;, int)</c>) and a type nested in
+    /// such a generic type. A type parameter isn't one here either, wherever it stands.
+    /// </summary>
+    public static bool HoldsLanguageExtType(ITypeSymbol? type) =>
+        type switch
+        {
+            IArrayTypeSymbol array => HoldsLanguageExtType(array.ElementType),
+            INamedTypeSymbol named => IsAnyLanguageExtType(named)
+                || named.TypeArguments.Any(HoldsLanguageExtType)
+                || HoldsLanguageExtType(named.ContainingType),
+            _ => false,
+        };
+
     /// <summary>A functional type, or a Task/ValueTask of one.</summary>
     public static bool ReturnsFunctionalType(ITypeSymbol? type) =>
         IsFunctionalType(type)
