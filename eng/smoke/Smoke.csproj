@@ -24,6 +24,10 @@
   <ItemGroup Condition="'$(SmokeCompilerVersion)' != ''">
     <PackageDownload Include="Microsoft.Net.Compilers.Toolset" Version="[$(SmokeCompilerVersion)]" />
   </ItemGroup>
+  <!-- The sample for the code-fix leg. eng/smoke.sh compiles a copy of it in a temporary project. -->
+  <ItemGroup>
+    <Compile Remove="fixes/**" />
+  </ItemGroup>
   <ItemGroup Condition="'$(EnableTft001)' == 'true'">
     <GlobalAnalyzerConfigFiles Include="tft001-on.globalconfig" />
   </ItemGroup>

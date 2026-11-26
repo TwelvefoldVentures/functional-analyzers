@@ -78,7 +78,7 @@ jobs:
         run: dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
       - name: Check package contents
         run: eng/check-package.sh artifacts/Twelvefold.FunctionalAnalyzers.*.nupkg
-      - name: Smoke test (install the package and check which rules fire)
+      - name: Smoke test (install the package, check which rules fire and that the fixes apply)
         run: |
           version=$(dotnet msbuild src/Twelvefold.FunctionalAnalyzers -getProperty:Version)
           eng/smoke.sh "$version"
