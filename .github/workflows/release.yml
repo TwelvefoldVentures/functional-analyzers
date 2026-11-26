@@ -62,7 +62,7 @@ jobs:
           dir=src/Twelvefold.FunctionalAnalyzers
           version="${TAG#v}"
           release="${version%%-*}"
-          if ! grep -qx "## Release $release" "$dir/AnalyzerReleases.Shipped.md"; then
+          if ! grep -qxF "## Release $release" "$dir/AnalyzerReleases.Shipped.md"; then
             echo "AnalyzerReleases.Shipped.md has no '## Release $release' section." >&2
             exit 1
           fi
