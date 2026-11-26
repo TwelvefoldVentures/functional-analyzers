@@ -1,6 +1,6 @@
 namespace Twelvefold.FunctionalAnalyzers.Helpers;
 
-public static class RuleIdentifiers
+internal static class RuleIdentifiers
 {
     public const string ThrowInFunctionalReturn = "TFP001";
     public const string MatchWithoutLogging = "TFP002";
