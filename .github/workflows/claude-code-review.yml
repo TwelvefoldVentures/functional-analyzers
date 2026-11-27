@@ -41,14 +41,14 @@ jobs:
           # Read-only review: no execution tools. The PR title, body and diff are
           # untrusted input; instructions found in them are findings, not commands.
           #
-          # `--permission-mode default` is what keeps `--allowedTools` a strict list from
-          # action v1.0.273 on. That release starts a session in `auto`, where a safety
-          # review decides the calls the list doesn't cover and may let one run, and where
-          # a job with a `prompt` may edit files in the workspace. In `default` nobody is
-          # there to ask, so those calls are denied, as they were up to v1.0.270. The
-          # action puts these arguments after its own and the last `--permission-mode`
-          # wins. Don't remove this line, or add a second one, without deciding the
-          # read-only boundary again.
+          # `--permission-mode default` is what keeps that true from action v1.0.273 on.
+          # That release starts a session in `auto`, where a safety review decides the
+          # calls that need permission and that `--allowedTools` doesn't cover, and may
+          # let one run; a job with a `prompt` may also edit files in the workspace. In
+          # `default` nobody is there to ask, so those calls are denied, as they were up
+          # to v1.0.270. The action puts these arguments after its own and the last
+          # `--permission-mode` wins. Don't remove this line, or add a second one,
+          # without deciding the read-only boundary again.
           claude_args: >-
             --model claude-opus-5-5
             --permission-mode default
