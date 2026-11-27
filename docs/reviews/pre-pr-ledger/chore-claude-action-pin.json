@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "chore/claude-action-pin",
+  "mergeBase": "869edf5b9bc0b36d2a6909bf6c9429f9304e73cb",
+  "head": "66631fdc931841e3a01f3a3f733a97020b1cbb9b",
+  "pathCount": 2,
+  "pathDigest": "608d5e889723e28d51718c25111cf0dd9675fe85069ad55b2f351c1f1c588a27",
+  "diffDigest": "da11669cfa638d74d32ce9403484ab9a3bff7e65ca6ba4783325edb4bd0bbbde",
+  "reviewedAt": "2026-11-27T13:18:46-06:00",
+  "independenceMode": "independent",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "not-applicable",
+      "evidence": [],
+      "reason": "The change sets a version pin, a command-line flag and prompt text in two workflow files. It computes no count, rollup or completion state.",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "The pinned SHA acfe799 was resolved from the v1.0.286 tag through GitHub's API (annotated tag cb5e706), once by the author and once by the independent reviewer; it was not copied from Dependabot #22 or taken on the kit's word",
+        "That a later --permission-mode wins rests on the action's source at the pinned commit (agent/index.ts:147-157, tag/index.ts:232-257, base-action parse-sdk-options.ts) and on running that parser over both claude_args strings as YAML folds them",
+        "The earlier modes were read from the v1.0.270 source: agent mode passed no mode, tag mode passed acceptEdits. They match the opt-outs the v1.0.273 upgrade notes name"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": ".github/workflows/claude.yml",
+          "lens": "security",
+          "tier": "nice-to-have",
+          "claim": "A comment said calls no allow rule covers are denied in acceptEdits; file edits inside the workspace are allowed there. A second comment called --allowedTools a strict list. Both corrected in a518a9d.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The independent pass read 911db0a; the two commits its findings led to were checked by the author. No workflow run has shown which mode a session ends up in, and the action's default log doesn't print it."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "covered",
+      "evidence": [
+        "From v1.0.277 the action leaves two things in a pull request checkout: the base branch's AGENTS.md as an unstaged change and a .claude-pr/ snapshot it excludes from git (src/github/operations/restore-config.ts:334-401)",
+        "The action keeps restored paths out of commits only for authors without write access (run.ts:391-393, session-guard.ts pinRestoredPaths); claude.yml runs only on same-repository pull requests, whose authors have write access, so the appended prompt now says to stage only changed files",
+        "The review job's checkout has persist-credentials: false and a read-only contents token, so nothing left in its workspace can be pushed"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": ".github/workflows/claude.yml",
+          "lens": "automation",
+          "tier": "should-fix",
+          "claim": "At v1.0.286 an @claude run on a pull request that edits AGENTS.md could stage the base branch's copy and push a revert of that edit. Fixed in a518a9d: the appended system prompt says to stage only the files the session changed.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The safeguard is an instruction to the model, not a deny rule. A session that stages everything anyway would still commit the revert; it would show in the pull request's diff."
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "Both workflows carry the same 40-character SHA and the same version comment, and the SHA is the commit the v1.0.286 tag points to, so the comment and the pin name one thing",
+        "The mode follows the action mode each job runs in (src/modes/detector.ts): the review job passes a prompt without track_progress, so agent mode and default; claude.yml passes no prompt, so tag mode and acceptEdits",
+        "Each claude_args holds exactly one --permission-mode, in the space-separated form the action's lastPermissionMode reads; the equals form, which it keys separately, is not used"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "The review job's triggers, job condition and --allowedTools list are unchanged, and the inline-comment server it posts through is still installed at v1.0.286 (src/mcp/install-mcp-server.ts:158-177, identical to v1.0.270)",
+        "Without the flag the action's parser yields auto for both jobs; with it, default and acceptEdits, and the auto fallback is off. Removing the line therefore changes the mode, which the comment above it says",
+        "Fresh on the reviewed head: dotnet build -c Release (0 warnings), dotnet test on LanguageExt v4 (633 passed) and v5 (627 passed), eng/check-package.sh, eng/smoke.sh 1.0.0 on both legs"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": ".github/workflows/claude-code-review.yml",
+          "lens": "automation",
+          "tier": "nice-to-have",
+          "claim": "From v1.0.277 the review reads the base branch's AGENTS.md, so the prompt's 'read AGENTS.md first' no longer meant the pull request's copy. Fixed in 66631fd: the prompt says which copy it is and where the changed one sits.",
+          "resolved": true
+        }
+      ],
+      "limitations": "Nothing here has run on GitHub. The first evidence that the review job still posts its comments in default mode at v1.0.286 is this pull request's own review run. actionlint isn't installed locally; the YAML was parsed with PyYAML only."
+    }
+  ],
+  "verdict": "PASS"
+}
