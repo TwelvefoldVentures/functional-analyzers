@@ -50,6 +50,22 @@ internal static class FunctionalTypeInspector
         return unwrapped is not ITypeParameterSymbol && IsInLanguageExtNamespaceOrBelow(unwrapped);
     }
 
+    /// <summary>
+    /// True for a LanguageExt type (see <see cref="IsAnyLanguageExtType"/>) or a type built from one: an array of
+    /// one, or a generic type with one among its type arguments, at any depth. That covers collections and tuples
+    /// (<c>Either&lt;L, R&gt;[]</c>, <c>List&lt;Option&lt;A&gt;&gt;</c>, <c>(Fin&lt;A&gt;, int)</c>) and a type nested in
+    /// such a generic type. A type parameter isn't one here either, wherever it stands.
+    /// </summary>
+    public static bool HoldsLanguageExtType(ITypeSymbol? type) =>
+        type switch
+        {
+            IArrayTypeSymbol array => HoldsLanguageExtType(array.ElementType),
+            INamedTypeSymbol named => IsAnyLanguageExtType(named)
+                || named.TypeArguments.Any(HoldsLanguageExtType)
+                || HoldsLanguageExtType(named.ContainingType),
+            _ => false,
+        };
+
     /// <summary>A functional type, or a Task/ValueTask of one.</summary>
     public static bool ReturnsFunctionalType(ITypeSymbol? type) =>
         IsFunctionalType(type)
@@ -90,15 +106,12 @@ internal static class FunctionalTypeInspector
         symbol.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     /// <summary>
-    /// Return type of the nearest enclosing method, accessor, local function or lambda at a position.
+    /// Return type of the nearest enclosing method, accessor, local function or lambda at a position. Code in a
+    /// property is in one of its accessors (an expression-bodied property is its getter). A field or property
+    /// initializer is in none of these, and gives null.
     /// </summary>
     public static ITypeSymbol? GetEnclosingReturnType(SemanticModel semanticModel, int position, System.Threading.CancellationToken cancellationToken) =>
-        semanticModel.GetEnclosingSymbol(position, cancellationToken) switch
-        {
-            IMethodSymbol method => method.ReturnType,
-            IPropertySymbol property => property.Type,
-            _ => null,
-        };
+        semanticModel.GetEnclosingSymbol(position, cancellationToken) is IMethodSymbol method ? method.ReturnType : null;
 
     /// <summary>True when <paramref name="ns"/> is <paramref name="root"/> or a namespace below it: "LanguageExt.Common" is under "LanguageExt", "LanguageExtras" isn't.</summary>
     public static bool IsNamespaceOrBelow(string? ns, string root) =>

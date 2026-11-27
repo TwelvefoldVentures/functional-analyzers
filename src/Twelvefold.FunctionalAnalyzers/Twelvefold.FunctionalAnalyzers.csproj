@@ -27,7 +27,7 @@
     <IncludeSymbols>false</IncludeSymbols>
   </PropertyGroup>
   <ItemGroup>
-    <!-- netstandard2.0 analyzer requires older CodeAnalysis/System.Composition than net9.0 test project -->
+    <!-- netstandard2.0 analyzer requires older CodeAnalysis/System.Composition than the test project -->
     <PackageReference Include="Microsoft.CodeAnalysis.Common" VersionOverride="4.12.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" VersionOverride="4.12.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" VersionOverride="4.12.0" PrivateAssets="all" />

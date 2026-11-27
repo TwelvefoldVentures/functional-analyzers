@@ -915,4 +915,76 @@ public class Sample
 {
     public Task<Option<int>> Run(Task<Option<int>> task) => task.ContinueWith(" + callback + @");
 }");
+
+    // ---- A result built from a LanguageExt type ----
+
+    // Task.WhenAll over tasks of Either gives a task of Either[]: blocking on it blocks on every one of them.
+    // The same goes for a collection, a tuple or any generic type with a LanguageExt type among its type
+    // arguments, at any depth, and for all three blocking forms.
+    [Fact]
+    public Task ReportsTaskOfATypeBuiltFromALanguageExtType() =>
+        VerifyDiagnosticAsync(CollectionUsings + @"
+public class Box<T>
+{
+    public class Item { }
+}
+
+public class Sample
+{
+    public void Run(
+        Task<Either<Error, int>> first,
+        Task<Either<Error, int>> second,
+        Task<List<Option<int>>> list,
+        Task<(Either<Error, int> Value, int Count)> pair,
+        Task<Dictionary<string, List<Fin<int>>>> map,
+        ValueTask<Option<int>[]> array,
+        Task<Option<int>[][]> jagged,
+        Task<Box<Option<int>>.Item> nested,
+        Task<Option<int>?[]> nullable)
+    {
+        var all = Task.WhenAll(first, second)[|.Result|];
+        var any = Task.WhenAny(first, second)[|.Result|];
+        var items = list[|.Result|];
+        var both = pair[|.GetAwaiter().GetResult()|];
+        map[|.Wait()|];
+        var values = array[|.Result|];
+        var rows = jagged.ConfigureAwait(false)[|.GetAwaiter().GetResult()|];
+        var item = nested[|.Result|];
+        var maybe = nullable?[|.Result|];
+    }
+
+    public void Constrained<T>(T input) where T : Task<Option<int>[]> => input[|.Wait()|];
+}");
+
+    // What isn't built from one stays out of scope, as a plain Task<int> does. A type parameter is still not a
+    // LanguageExt type, also inside an array or a collection and in code declared in a LanguageExt namespace.
+    [Fact]
+    public Task DoesNotReportTaskOfATypeBuiltFromPlainTypes() =>
+        VerifyNoDiagnosticAsync(CollectionUsings + @"
+namespace LanguageExt.MyExtensions
+{
+    public class Sample<T>
+    {
+        public void Run(
+            Task<int[]> ints,
+            Task<List<string>> strings,
+            Task<(int Count, string Name)> pair,
+            Task<Dictionary<string, List<int>>> map,
+            Task<T[]> generic,
+            Task<List<T>> genericList,
+            Task<Task<int>> nested)
+        {
+            var a = ints.Result;
+            var b = strings.Result;
+            var c = pair.GetAwaiter().GetResult();
+            map.Wait();
+            var d = generic.Result;
+            var e = genericList.Result;
+            var f = nested.Result;
+            var g = Task.WhenAll(ints, ints).Result;
+        }
+
+        public void Constrained<U>(U input) where U : Task<T[]> => input.Wait();
+    }
+}");
 }

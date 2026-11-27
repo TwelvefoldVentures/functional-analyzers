@@ -41,7 +41,7 @@ internal static class DiagnosticDescriptors
         category: Category,
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Blocking with .Result, .Wait() or .GetAwaiter().GetResult() on a Task or ValueTask of a LanguageExt type risks deadlocks and thread-pool starvation. Await it instead.",
+        description: "Blocking with .Result, .Wait() or .GetAwaiter().GetResult() on a Task or ValueTask of a LanguageExt type, or of an array, tuple or generic type built from one, risks deadlocks and thread-pool starvation. Await it instead.",
         helpLinkUri: HelpBase + RuleIdentifiers.BlockingTaskWait + ".md"
     );
 

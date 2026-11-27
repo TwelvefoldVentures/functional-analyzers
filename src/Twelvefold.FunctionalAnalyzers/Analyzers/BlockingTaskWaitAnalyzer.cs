@@ -11,7 +11,8 @@ using Twelvefold.FunctionalAnalyzers.Helpers;
 namespace Twelvefold.FunctionalAnalyzers.Analyzers;
 
 /// <summary>
-/// Reports blocking on a Task or ValueTask whose result is a LanguageExt type: reading <c>Result</c> (member access,
+/// Reports blocking on a Task or ValueTask whose result is a LanguageExt type or is built from one (an array, a
+/// tuple, a generic type with one among its type arguments): reading <c>Result</c> (member access,
 /// <c>?.</c> or a property pattern), calling <c>Task.Wait</c>, or <c>GetResult()</c> on the task's awaiter (also after
 /// <c>ConfigureAwait</c>). Calls are matched by the symbol they bind to, so a user's own method named Wait isn't
 /// reported, and a Task subclass and a type parameter constrained to a task are. Inside a Task subclass,
@@ -109,7 +110,7 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Task.Wait is declared on the non-generic Task, so the receiver says whether the task holds a LanguageExt type.
+        // Task.Wait is declared on the non-generic Task, so the receiver says what the task's result is.
         if (symbol is IMethodSymbol { Name: "Wait" } && !IsLanguageExtTask(receiverType))
         {
             return;
@@ -156,11 +157,11 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
             : null;
     }
 
-    /// <summary><c>Task&lt;T&gt;.Result</c> or <c>ValueTask&lt;T&gt;.Result</c> where T is a LanguageExt type.</summary>
+    /// <summary><c>Task&lt;T&gt;.Result</c> or <c>ValueTask&lt;T&gt;.Result</c> where T is or holds a LanguageExt type.</summary>
     private static bool IsTaskResult(IPropertySymbol property) =>
         property.Name == "Result"
         && FunctionalTypeInspector.TryUnwrapTaskLike(property.ContainingType, out _, out var result)
-        && FunctionalTypeInspector.IsAnyLanguageExtType(result);
+        && FunctionalTypeInspector.HoldsLanguageExtType(result);
 
     /// <summary>Any overload of <c>System.Threading.Tasks.Task.Wait</c>.</summary>
     private static bool IsTaskWait(IMethodSymbol method) =>
@@ -188,7 +189,7 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
         {
             if (FunctionalTypeInspector.TryUnwrapTaskLike(type, out _, out var result))
             {
-                return FunctionalTypeInspector.IsAnyLanguageExtType(result);
+                return FunctionalTypeInspector.HoldsLanguageExtType(result);
             }
         }
 
@@ -213,7 +214,7 @@ public sealed class BlockingTaskWaitAnalyzer : DiagnosticAnalyzer
                 ? configured
                 : null;
 
-        return generic is not null && FunctionalTypeInspector.IsAnyLanguageExtType(generic.TypeArguments[0]);
+        return generic is not null && FunctionalTypeInspector.HoldsLanguageExtType(generic.TypeArguments[0]);
     }
 
     /// <summary>

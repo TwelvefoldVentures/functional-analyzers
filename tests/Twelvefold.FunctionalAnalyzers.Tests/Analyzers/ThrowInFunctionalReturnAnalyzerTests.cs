@@ -258,4 +258,20 @@ public class Sample : IOps<Sample>
             "Do not throw inside an operator that returns a LanguageExt type; return a failure instead",
             diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
     }
+
+    // A field or property initializer is not inside a method, accessor, local function or lambda, so a throw in
+    // one isn't reported. The accessors of the same property are.
+    [Fact]
+    public Task DoesNotReportThrowInAFieldOrPropertyInitializer() =>
+        VerifyNoDiagnosticAsync(Usings + @"
+public class Sample
+{
+    private static bool Ready => true;
+
+    public Option<string> Field = Ready ? Prelude.Some(""a"") : throw new InvalidOperationException();
+
+    public Option<string> Property { get; } = Ready ? Prelude.Some(""a"") : throw new InvalidOperationException();
+
+    public static Option<string> Shared { get; } = Ready ? Prelude.Some(""a"") : throw new InvalidOperationException();
+}");
 }

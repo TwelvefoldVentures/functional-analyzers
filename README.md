@@ -87,7 +87,7 @@ public async Task<Either<Error, int>> RunAsync(Task<Either<Error, int>> input)
 }
 ```
 
-Only tasks of LanguageExt types are flagged. For blocking on plain tasks, use [VSTHRD002](https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html).
+Only tasks of LanguageExt types are flagged, including a task of an array or collection of them, such as `Task.WhenAll(first, second).Result`. For blocking on plain tasks, use [VSTHRD002](https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html).
 
 ### TFT001: test names without underscores (optional)
 
@@ -107,7 +107,7 @@ The analyzers recognize LanguageExt types by name and don't reference LanguageEx
 | TFP001 | `Either`, `Option`, `Fin`, `Validation`, `Try`, `Eff`, `Aff`, `TryAsync`, `TryOption`, `TryOptionAsync`, `EitherAsync`, `OptionAsync` | `Either`, `Option`, `Fin`, `Validation`, `Try`, `Eff`, `IO`, `EitherT`, `OptionT`, `FinT`, `TryT`, `ValidationT` |
 | TFP001 code fix | `Either`, `Fin`, `Option` | `Either`, `Fin`, `Option` |
 | TFP002 | `Left(…)` from LanguageExt | `Left(…)` from LanguageExt |
-| TFP003 | `Task`/`ValueTask` of any LanguageExt type | `Task`/`ValueTask` of any LanguageExt type |
+| TFP003 | `Task`/`ValueTask` of any LanguageExt type, or of an array, tuple or generic type built from one | `Task`/`ValueTask` of any LanguageExt type, or of an array, tuple or generic type built from one |
 
 Every test runs against LanguageExt.Core 4.4.9 and 5.0.0-beta-78, on .NET 10 and .NET 11.
 

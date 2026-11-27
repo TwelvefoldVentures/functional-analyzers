@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "chore/pre-release-review",
+  "mergeBase": "0ed0f26106b80c595b8a58834ae8f65473945780",
+  "head": "2664f1d223dbbdd7bb0c3d0eaea41c0a0e4bee8b",
+  "pathCount": 19,
+  "pathDigest": "718e367de35c64dcc78b6d4726228b7b220596904b026a551491af89acda6fa4",
+  "diffDigest": "1afa322b1c32a9ca24fc1871d446cb065a04ef6cc492d16a442b20e7b1df826c",
+  "reviewedAt": "2026-11-26T08:49:03-06:00",
+  "independenceMode": "inline-fallback",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "covered",
+      "evidence": [
+        "eng/smoke.sh code-fix leg: each rule's before and after count is read per rule from a fresh --no-incremental build's compiler output, and the OK line prints only after every expect passed",
+        "eng/smoke.sh: a rule that doesn't fire before dotnet format fails 'expect 1', so a missing constituent can't read as fixed; 'succeeded' fails a build that has no 'Build succeeded' line",
+        "FunctionalTypeInspector.HoldsLanguageExtType derives its answer from every type argument, array element and containing type; ReportsTaskOfATypeBuiltFromALanguageExtType and DoesNotReportTaskOfATypeBuiltFromPlainTypes exercise both outcomes at depth"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "src/Twelvefold.FunctionalAnalyzers/Helpers/DiagnosticDescriptors.cs",
+          "lens": "documentation",
+          "tier": "nice-to-have",
+          "claim": "TFP003's description, derived from the rule's scope, still said a task of a LanguageExt type after the rule widened to types built from one. Fixed in 2664f1d.",
+          "resolved": true
+        }
+      ],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "eng/smoke.sh uses dotnet format's exit code only to fail early; the verdict comes from rebuilding the edited sample with the compiler and the packed analyzer, which dotnet format can't forge",
+        "The before-counts of 1 per rule come from the same build command as the after-counts of 0, so the only difference between them is the edit dotnet format made"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "Inline-fallback: the session that wrote the change also reviewed it. The 15-hit dry-run figure in the CHANGELOG commit message comes from build logs of a scratch copy of another repository, not from anything in this branch."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "covered",
+      "evidence": [
+        "eng/smoke.sh: fix_dir is a mktemp directory removed by the EXIT trap on every exit path, and recreated for each LanguageExt leg",
+        "dotnet format runs on the copy only; the tracked eng/smoke/Samples.cs and eng/smoke/fixes/Fixable.cs were unchanged (git status clean) after full smoke runs on both legs",
+        "Restored packages stay in eng/smoke/.packages as before this change: gitignored and reused by the next run"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "A repository path containing '#' or '&' breaks the sed that writes the copy's nuget.config; the restore then fails and the script exits non-zero rather than passing."
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "release.yml: v1.2.3-rc.1 and v1.2.3 share the '## Release 1.2.3' section on purpose (release tracking rejects a prerelease header, RS2007); the 'tag must match the project version' step still compares the full version",
+        "eng/smoke.sh count(): a diagnostic is file name, line, column and rule ID; the file name is now a parameter, and the copy holds only Fixable.cs and XunitStub.cs, so 'Fixable' names one file",
+        "HoldsLanguageExtType: a type parameter is not a LanguageExt type at any depth; DoesNotReportTaskOfATypeBuiltFromPlainTypes covers Task<T[]> and Task<List<T>> declared in a LanguageExt.* namespace"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": ".github/workflows/release.yml",
+          "lens": "automation",
+          "tier": "nice-to-have",
+          "claim": "The release version went into grep as a pattern, where each dot matches any character, so the header comparison was looser than the identity it checks. Fixed in 520cb6a: grep -F compares the line as written.",
+          "resolved": true
+        }
+      ],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "ci.yml's package job and release.yml's build job run eng/smoke.sh unconditionally; the code-fix leg sits inside its per-LanguageExt loop, behind no flag",
+        "If dotnet format fixes nothing (fix providers not loaded), each rule stays at 1 in the rebuild and 'expect 0' fails; the before-counts of 1 prove the rules, TFT001 included, were on",
+        "release.yml tracking step, run from the workflow file in a scratch copy with '## Release 1.0.0': v1.0.0-rc.1 and v1.0.0 exit 0, v1.1.0-rc.1 exits 1; in this tree (rows unshipped) v1.0.0 exits 1",
+        "Fresh on the reviewed head: dotnet build -c Release (0 warnings), dotnet test on LanguageExt v4 (633 passed) and v5 (627 passed), eng/check-package.sh, eng/smoke.sh 1.0.0 on both legs"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "eng/smoke.sh",
+          "lens": "automation",
+          "tier": "should-fix",
+          "claim": "The code-fix leg ran in a temp directory with no global.json, so dotnet used the newest installed SDK instead of the pinned one (.NET 11 in release.yml, which pins 10 for the smoke test). Fixed in bc37b7f: the copy gets the repository's global.json.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The net11.0 test legs were not run locally (no .NET 11 SDK on this machine); CI's matrix runs them. release.yml itself only runs when a tag is pushed."
+    }
+  ],
+  "verdict": "PASS"
+}

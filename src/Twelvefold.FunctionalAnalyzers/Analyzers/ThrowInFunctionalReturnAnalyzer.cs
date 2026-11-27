@@ -52,8 +52,6 @@ public sealed class ThrowInFunctionalReturnAnalyzer : DiagnosticAnalyzer
             IMethodSymbol { MethodKind: MethodKind.LocalFunction } => "a local function",
             IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet, AssociatedSymbol: IPropertySymbol { IsIndexer: true } } => "an indexer",
             IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "a property",
-            IPropertySymbol { IsIndexer: true } => "an indexer",
-            IPropertySymbol => "a property",
             IMethodSymbol { MethodKind: MethodKind.Conversion or MethodKind.UserDefinedOperator } => "an operator",
             // "static T IOps<C>.operator +(…)": its kind is the explicit implementation, the operator is what it implements.
             IMethodSymbol { MethodKind: MethodKind.ExplicitInterfaceImplementation } method
