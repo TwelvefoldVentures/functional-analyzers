@@ -55,7 +55,10 @@ jobs:
             --allowedTools "Read,Glob,Grep,mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
-            Read AGENTS.md first; it holds this repository's rules.
+            Read AGENTS.md first; it holds this repository's rules. The checkout has the
+            base branch's copy, so a pull request that changes AGENTS.md is reviewed under
+            the rules it started from. Its own version is in the diff and at
+            .claude-pr/AGENTS.md; review it as a change.
 
             Focus, in order:
             1. Correctness of analyzers and code fixes: false positives, false negatives,
