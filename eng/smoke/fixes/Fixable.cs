@@ -18,6 +18,10 @@ public sealed class Fixable
     // TFP001: becomes a returned Left.
     public Either<Error, int> Throws() => throw new InvalidOperationException();
 
+    // TFP001 on an Option: stays. "Return None" drops the exception, so its fix has no Fix All and dotnet format
+    // skips it. It comes after the Either throw, because dotnet format starts TFP001's Fix All from the first throw.
+    public Option<int> ThrowsOption() => throw new InvalidOperationException();
+
     // TFP002: gets a LogWarning call, because a logger is in scope.
     public Either<Error, int> Unlogged(Either<Error, int> result) =>
         result.Match(

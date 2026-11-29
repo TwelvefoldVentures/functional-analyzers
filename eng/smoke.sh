@@ -5,7 +5,8 @@
 # analyzer's csproj), where the rules must still fire and the analyzer must not get CS9057.
 # Then checks the code fixes in a real host: "dotnet format analyzers" has to load the fix providers from
 # the package and fix one case per rule (eng/smoke/fixes/Fixable.cs), and the result has to compile. The
-# unit tests pin the exact text each fix writes; this only asks that the warnings are gone.
+# unit tests pin the exact text each fix writes; this only asks that the warnings are gone, except for the
+# TFP001 throw in an Option member: "Return None" drops the exception, so dotnet format must leave it.
 # Runs once per LanguageExt.Core version pinned in Directory.Packages.props (the v4 and v5 test
 # legs), so the smoke test can't drift from what the unit tests use.
 # Usage: eng/smoke.sh <analyzer-version>
@@ -101,7 +102,8 @@ for lext in "${lext_versions[@]}"; do
 
   before=$(build_fixable)
   succeeded "$before" "code-fix sample"
-  for id in TFP001 TFP002 TFP003 TFT001; do
+  expect TFP001 2 "$before" "code-fix sample, before dotnet format: Either and Option" Fixable
+  for id in TFP002 TFP003 TFT001; do
     expect "$id" 1 "$before" "code-fix sample, before dotnet format" Fixable
   done
 
@@ -115,9 +117,22 @@ for lext in "${lext_versions[@]}"; do
 
   after=$(build_fixable)
   succeeded "$after" "code-fix sample after dotnet format"
-  for id in TFP001 TFP002 TFP003 TFT001; do
+  expect TFP001 1 "$after" "dotnet format fixed the Either throw, not the Option one" Fixable
+  for id in TFP002 TFP003 TFT001; do
     expect "$id" 0 "$after" "fixed by dotnet format" Fixable
   done
+  # The TFP001 left over must be the Option throw: a "Return None" applied in bulk would drop its exception.
+  if ! grep -q 'ThrowsOption() => throw new InvalidOperationException();' "$fix_dir/Fixable.cs"; then
+    echo "smoke: FAIL: dotnet format changed the Option throw; \"Return None\" must never be applied in bulk (LanguageExt $lext)" >&2
+    exit 1
+  fi
+  # dotnet format names each provider it can't run Fix All for; this one has none, so it was loaded and skipped.
+  if ! grep -q 'ThrowInOptionReturnCodeFixProvider' <<<"$formatted"; then
+    echo "$formatted" >&2
+    echo "smoke: FAIL: dotnet format didn't load the TFP001 Option fix (ThrowInOptionReturnCodeFixProvider) (LanguageExt $lext)" >&2
+    exit 1
+  fi
+  echo "smoke: TFP001 Option throw left alone; ThrowInOptionReturnCodeFixProvider loaded and skipped"
 
   echo "smoke: OK (analyzer $version, LanguageExt $lext)"
 done
