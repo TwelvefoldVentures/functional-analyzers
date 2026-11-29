@@ -26,8 +26,16 @@ using static LanguageExt.Prelude;
     private static Task VerifyCodeFixAsync(string source, string fixedSource) =>
         AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyCodeFixAsync(source, fixedSource);
 
-    private static Task VerifyNoFixAsync(string source) =>
-        AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyNoFixAsync(source);
+    // "Return None" comes from its own provider, which has no Fix All (see ReturnNoneComesFromAProviderWithoutFixAll).
+    private static Task VerifyNoneFixAsync(string source, string fixedSource) =>
+        AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInOptionReturnCodeFixProvider>.VerifyCodeFixAsync(source, fixedSource);
+
+    // Neither provider may offer a fix.
+    private static async Task VerifyNoFixAsync(string source)
+    {
+        await AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.VerifyNoFixAsync(source).ConfigureAwait(true);
+        await AnalyzerVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInOptionReturnCodeFixProvider>.VerifyNoFixAsync(source).ConfigureAwait(true);
+    }
 
     private static string MethodReturning(string returnType) => Usings + $@"
 public class Sample

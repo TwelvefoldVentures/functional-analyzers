@@ -48,7 +48,7 @@ public class Sample
 
     [Fact]
     public Task CodeFixConvertsThrowIntoNone() =>
-        VerifyCodeFixAsync(
+        VerifyNoneFixAsync(
             MethodReturning("Option<int>"),
             Usings + @"
 public class Sample
@@ -88,7 +88,7 @@ public class Sample
 
     [Fact]
     public Task CodeFixInAsyncMethodReturnsInnerValue() =>
-        VerifyCodeFixAsync(
+        VerifyNoneFixAsync(
             Usings + @"
 public class Sample
 {
@@ -461,45 +461,49 @@ public class Sample
 }");
 
     // D6 (BS2-CF-004): the None fix drops the exception, so it must be applied one at a time, with its title in
-    // view. It has no Fix All key; Left and Fin keep theirs.
+    // view. An IDE lists "Fix All" for any action of a provider that has a Fix All provider, key or no key (VS Code
+    // did, and the click failed), so "Return None" comes from a provider without one. Left and Fin keep their keys.
     [Fact]
-    public async Task ReturnNoneHasNoFixAllKey()
+    public async Task ReturnNoneComesFromAProviderWithoutFixAll()
     {
-        var actions = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.GetOfferedActionsAsync(
-            Usings + @"
+        const string source = Usings + @"
 public class Sample
 {
     public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
     public Fin<int> Count(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
     public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
-}").ConfigureAwait(true);
+}";
+
+        var keyed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.GetOfferedActionsAsync(source).ConfigureAwait(true);
+        var none = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInOptionReturnCodeFixProvider>.GetOfferedActionsAsync(source).ConfigureAwait(true);
 
         Assert.Equal(
             new (string, string?)[]
             {
                 ("Return Left instead of throwing", "ThrowInFunctionalReturnCodeFixProvider.Left"),
                 ("Return a Fin failure instead of throwing", "ThrowInFunctionalReturnCodeFixProvider.Fin"),
-                ("Return None instead of throwing (drops the exception)", null),
             },
-            actions);
+            keyed);
+        Assert.Equal(new (string, string?)[] { ("Return None instead of throwing (drops the exception)", null) }, none);
+        Assert.Null(new ThrowInOptionReturnCodeFixProvider().GetFixAllProvider());
     }
 
-    // D6: dotnet format starts Fix All from the first throw it finds. When that is an Option throw the key is
-    // missing, and a missing key matches every other key-less action, so the batch fixer would still turn every
-    // Option throw into None. The provider refuses a Fix All without a key instead.
+    // D6: dotnet format starts Fix All from the first throw it finds and passes that action's key. When that is an
+    // Option throw, this provider offered nothing there, so the key is missing, and no Option throw may become None.
     [Fact]
     public async Task FixAllWithoutAKeyAppliesNothing()
     {
-        var changed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.FixAllWithoutKeyAsync(
-            Usings + @"
+        const string source = Usings + @"
 public class Sample
 {
     public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
     public Option<int> Find(int id) => throw new InvalidOperationException(""db down"");
     public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
-}").ConfigureAwait(true);
+}";
 
-        Assert.Null(changed);
+        var changed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.FixAllWithoutKeyAsync(source).ConfigureAwait(true);
+
+        Assert.True(changed is null || changed == source, changed);
     }
 
     // BS2-FX-012: with another using static that also has Left, the bare name is ambiguous (CS0121).
@@ -814,7 +818,7 @@ public class Sample
     // Task<Option<int>?> and the fix would silently not be offered.
     [Fact]
     public Task CodeFixWrapsFailureForTaskOfNullableFunctionalType() =>
-        VerifyCodeFixAsync(
+        VerifyNoneFixAsync(
             Usings + @"
 public class Sample
 {
@@ -835,7 +839,7 @@ public class Sample
     // BS2-FN-006: the fix builds the ValueTask, which converts to the nullable one.
     [Fact]
     public Task CodeFixWrapsFailureForNullableValueTask() =>
-        VerifyCodeFixAsync(
+        VerifyNoneFixAsync(
             Usings + @"
 public class Sample
 {
