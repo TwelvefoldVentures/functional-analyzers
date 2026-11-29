@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "fix/tfp001-return-none-fix-all",
+  "mergeBase": "f601dba1496ac739ecea951c1bee504b465f1a35",
+  "head": "1a1a9d5dde224d6f3a7ac350a9888344acbc3071",
+  "pathCount": 8,
+  "pathDigest": "c7940d092e03755bb1593acc780d15752ffd4d3804c579db7e53253c3c526c20",
+  "diffDigest": "457eb1dc798c24e90044d347bb16b39c260265d13245ee33802f059fce06e6bd",
+  "reviewedAt": "2026-11-29T09:14:41-06:00",
+  "independenceMode": "independent",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "covered",
+      "evidence": [
+        "The Option provider has no Fix All provider, so dotnet format logs 'doesn't support Fix All in Solution' and moves on; eng/smoke.sh fails on a non-zero exit and passed on LanguageExt 4.4.9 and 5.0.0-beta-78 with a TFP001 diagnostic present",
+        "A Fix All request without a key matches no action of the main provider, since every action it registers has a key (ThrowInFunctionalReturnCodeFixProvider.cs RegisterAsync, CreateFailure); FixAllWithoutAKeyAppliesNothing exercises a file whose first throw is an Option throw",
+        "Manual dotnet format runs: Either first fixed both Either throws and left the Option throw; Option first changed nothing, as docs/rules/TFP001.md says"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "The unit test trusts the provider's own GetFixAllProvider() returning null as the stand-in for host behavior; null meaning 'no Fix All' is Roslyn's contract, not something the provider asserts about itself",
+        "The host side was observed, not assumed: before the change VS Code listed 'Fix All: Return None' and the click failed ('Failed to make a fix all edit'); with 1.0.0-local.2 the owner confirmed in VS Code that only 'Return None' is listed",
+        "All test sources are literals in the test files"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "The IDE checks were manual, in VS Code only; Visual Studio and Rider were not tried."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "not-applicable",
+      "evidence": [],
+      "reason": "The code fixes and CompileCheck edit in-memory documents only. The change adds no files on disk; eng/smoke.sh, which it does not change, removes its temporary folders with a trap and wipes eng/smoke/.packages (gitignored) per leg.",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "The equivalence keys ThrowInFunctionalReturnCodeFixProvider.Left and .Fin are unchanged, so Fix All still applies one kind; ReturnNoneComesFromAProviderWithoutFixAll asserts the titles and keys of both providers",
+        "The None action keeps a null key but now lives in a provider with no Fix All, so the null key never groups anything",
+        "The two providers export distinct names, and for any one throw only one registers an action: CreateFailure with returnNone=true answers only Option, with returnNone=false only Either and Fin"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "The new tests fail against the plausible regressions: None registered by the main provider, the Option provider ignoring returnNone, or the Option provider given a Fix All provider (Assert.Null on GetFixAllProvider)",
+        "The four None code-fix tests run against the Option provider and would fail against the main provider, which offers nothing there; VerifyNoFixAsync now checks both providers, so the shared guards stay covered on the Option path",
+        "CompileCheck still runs for the None edit: both providers go through the same RegisterAsync",
+        "Fresh validation: dotnet build -c Release clean; dotnet test -c Release -p:LanguageExtVersion=4 633 passed, -p:LanguageExtVersion=5 627 passed; eng/check-package.sh OK; eng/smoke.sh OK on both LanguageExt versions",
+        "eng/smoke.sh with the new checks passed on this branch for LanguageExt 4.4.9 and 5.0.0-beta-78 and failed against main's package (f601dba): 'dotnet format didn't load the TFP001 Option fix'"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "eng/smoke/fixes/Fixable.cs",
+          "lens": "tests",
+          "tier": "nice-to-have",
+          "claim": "No automated check ran the Option provider in a real host. Fixed in 1a1a9d5: the smoke sample has an Option throw after the Either one; after dotnet format it must remain and the output must name ThrowInOptionReturnCodeFixProvider.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The net11.0 test leg was not run locally; CI runs it. The independent pass read 9d1bc0f; the smoke commit 1a1a9d5 its finding led to was checked by the author."
+    }
+  ],
+  "verdict": "PASS"
+}
