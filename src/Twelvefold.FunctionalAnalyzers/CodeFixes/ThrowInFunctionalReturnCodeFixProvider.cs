@@ -37,11 +37,11 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         ImmutableArray.Create(RuleIdentifiers.ThrowInFunctionalReturn);
 
     /// <summary>
-    /// Every action this provider registers has a key. <c>dotnet format</c> starts Fix All from the first diagnostic's
-    /// action; when this provider has none there (an Option throw, a custom error type) the key is missing, it matches
-    /// no action, and the run changes nothing.
+    /// Every action this provider registers has a key, and a Fix All without one is refused (see
+    /// <see cref="KeyedFixesOnly"/>). <c>dotnet format</c> starts Fix All from the first diagnostic's action; when this
+    /// provider has none there (an Option throw, a custom error type) the key is missing and the run changes nothing.
     /// </summary>
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => KeyedFixesOnly.Instance;
 
     public override Task RegisterCodeFixesAsync(CodeFixContext context) => RegisterAsync(context, returnNone: false);
 

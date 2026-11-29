@@ -1,5 +1,6 @@
 using Twelvefold.FunctionalAnalyzers.Analyzers;
 using Twelvefold.FunctionalAnalyzers.CodeFixes;
+using Twelvefold.FunctionalAnalyzers.Helpers;
 using Twelvefold.FunctionalAnalyzers.Tests.Verifiers;
 using Xunit;
 
@@ -486,24 +487,32 @@ public class Sample
             keyed);
         Assert.Equal(new (string, string?)[] { ("Return None instead of throwing (drops the exception)", null) }, none);
         Assert.Null(new ThrowInOptionReturnCodeFixProvider().GetFixAllProvider());
+        Assert.Same(KeyedFixesOnly.Instance, new ThrowInFunctionalReturnCodeFixProvider().GetFixAllProvider());
     }
 
-    // D6: dotnet format starts Fix All from the first throw it finds and passes that action's key. When that is an
-    // Option throw, this provider offered nothing there, so the key is missing, and no Option throw may become None.
-    [Fact]
-    public async Task FixAllWithoutAKeyAppliesNothing()
-    {
-        const string source = Usings + @"
+    // D6: dotnet format starts Fix All from the first throw it finds and passes that action's key. When that throw
+    // has no fix from this provider (an Option throw, a custom error type) the key is missing. A Fix All without a
+    // key is refused outright, so no action this provider registers is ever applied in bulk with no title shown,
+    // even one a future change leaves without a key. The second source has only throws this provider fixes.
+    [Theory]
+    [InlineData(@"
 public class Sample
 {
     public Option<int> Lookup(int id) => id >= 0 ? id : throw new InvalidOperationException(""index corrupt"");
     public Option<int> Find(int id) => throw new InvalidOperationException(""db down"");
     public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
-}";
+}")]
+    [InlineData(@"
+public class Sample
+{
+    public Either<Error, int> Parse(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+    public Fin<int> Count(string s) => s.Length > 0 ? s.Length : throw new FormatException(s);
+}")]
+    public async Task FixAllWithoutAKeyAppliesNothing(string sample)
+    {
+        var changed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.FixAllWithoutKeyAsync(Usings + sample).ConfigureAwait(true);
 
-        var changed = await FixAllVerifier<ThrowInFunctionalReturnAnalyzer, ThrowInFunctionalReturnCodeFixProvider>.FixAllWithoutKeyAsync(source).ConfigureAwait(true);
-
-        Assert.True(changed is null || changed == source, changed);
+        Assert.Null(changed);
     }
 
     // BS2-FX-012: with another using static that also has Left, the bare name is ambiguous (CS0121).
