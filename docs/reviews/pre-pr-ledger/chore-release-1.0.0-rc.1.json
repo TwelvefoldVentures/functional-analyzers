@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "chore/release-1.0.0-rc.1",
+  "mergeBase": "c5d53a9eb2c4081a6a610bf69df596d737436fc0",
+  "head": "57a3c842c39b28c62a1cf5b6141777b3aa0e5730",
+  "pathCount": 6,
+  "pathDigest": "53c828095dd8dcc9cc3a407adb92a20d11e39d0850cd2b3f4a2aaad0b3db8fff",
+  "diffDigest": "1f712fe218480c76667c7548e4f7de17e1c78c298b9813982aea8c7b01cb054e",
+  "reviewedAt": "2026-11-30T08:59:26-06:00",
+  "independenceMode": "independent",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "covered",
+      "evidence": [
+        "release.yml's shipped check reads the files themselves: the '## Release 1.0.0' section grep and the Unshipped row grep; simulated for v1.0.0-rc.1 (passes), v1.0.0 and v1.1.0-rc.1 (fail)",
+        "Shipped rows match DiagnosticDescriptors (TFP001-003 FunctionalPatterns/Warning, TFT001 Naming/Disabled); the reviewer forced TFP003 to Info in a copy and the build failed with RS2001"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "Tag and <Version> come from the same author, so their match is a self-check; the real release controls sit outside the commit: the release-tags ruleset, the nuget environment (v* only, owner approval) and nuget.org Trusted Publishing",
+        "The reviewer read the nuget environment, its v* policy, NUGET_USER and both rulesets with read-only gh api"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "The nuget.org Trusted Publishing policy can't be read from here; it was checked by eye on nuget.org. The rc.1 tag run settles it."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "covered",
+      "evidence": [
+        "A failed build job uploads nothing; smoke.sh's trap removes its temp folders",
+        "The one durable artifact is the published 1.0.0-rc.1 nupkg, which nuget.org never overwrites; the owner's approval of the nuget deployment is the step before it"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "Package identity is ID plus 1.0.0-rc.1; rc.N and 1.0.0 share the '## Release 1.0.0' tracking section by design (RS2007), as AGENTS.md records",
+        "The smoke restore pins the exact version into a cleared package folder, so a cached 1.0.0 can't stand in"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "Fresh on f4245b8: dotnet build -c Release 0 warnings; dotnet test 637 passed (v4), 631 passed (v5); check-package OK on the 1.0.0-rc.1 nupkg; eng/smoke.sh 1.0.0-rc.1 OK on both LanguageExt versions",
+        "57a3c84 changes only the root README and AGENTS.md, neither packed; the pre-PR doc check passed on it",
+        "RS2000-RS2008 fail the Release build (forced RS2001); the on-main step is a backstop behind the server-side ruleset, as its comment says"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "README.md",
+          "lens": "documentation",
+          "tier": "nice-to-have",
+          "claim": "The install command lacked --prerelease while only the rc is published, so it fails with 'no stable versions'. Fixed in 57a3c84.",
+          "resolved": true
+        },
+        {
+          "path": "AGENTS.md",
+          "lens": "documentation",
+          "tier": "nice-to-have",
+          "claim": "The release step left out <PackageReleaseNotes> in the csproj, which nuget.org keeps per version and would be wrong on 1.0.1. Fixed in 57a3c84.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The net11.0 test leg was not run locally; CI runs it. The independent pass read f4245b8; 57a3c84 was checked by the author."
+    }
+  ],
+  "verdict": "PASS"
+}
