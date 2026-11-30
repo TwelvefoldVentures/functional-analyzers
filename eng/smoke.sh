@@ -5,8 +5,9 @@
 # analyzer's csproj), where the rules must still fire and the analyzer must not get CS9057.
 # Then checks the code fixes in a real host: "dotnet format analyzers" has to load the fix providers from
 # the package and fix one case per rule (eng/smoke/fixes/Fixable.cs), and the result has to compile. The
-# unit tests pin the exact text each fix writes; this only asks that the warnings are gone, except for the
-# TFP001 throw in an Option member: "Return None" drops the exception, so dotnet format must leave it.
+# unit tests pin the exact text each fix writes; this only asks that the warnings are gone. A second run checks
+# the TFP001 throw in an Option member (eng/smoke/fixes/FixableOption.cs) on its own: "Return None" drops the
+# exception, so dotnet format must leave it.
 # Runs once per LanguageExt.Core version pinned in Directory.Packages.props (the v4 and v5 test
 # legs), so the smoke test can't drift from what the unit tests use.
 # Usage: eng/smoke.sh <analyzer-version>
@@ -42,6 +43,19 @@ build_fixable() {
   dotnet build "$fix_dir/Smoke.csproj" -c Release --no-incremental \
     -p:AnalyzerVersion="$version" -p:SmokeLanguageExtVersion="$lext" -p:EnableTft001=true \
     -p:RestorePackagesPath="$packages" 2>&1 || true
+}
+
+# format_fixable <id>...: runs dotnet format analyzers on the code-fix copy and prints its output.
+format_fixable() {
+  local out
+  # dotnet format takes no -p: options; MSBuild reads the same properties from the environment.
+  if ! out=$(AnalyzerVersion="$version" SmokeLanguageExtVersion="$lext" EnableTft001=true RestorePackagesPath="$packages" \
+      dotnet format analyzers "$fix_dir/Smoke.csproj" --diagnostics "$@" --severity warn --no-restore 2>&1); then
+    echo "$out" >&2
+    echo "smoke: FAIL: dotnet format analyzers failed (LanguageExt $lext)" >&2
+    exit 1
+  fi
+  echo "$out"
 }
 
 # count <id> <build output> [file name without .cs, default Samples]
@@ -102,27 +116,29 @@ for lext in "${lext_versions[@]}"; do
 
   before=$(build_fixable)
   succeeded "$before" "code-fix sample"
-  expect TFP001 2 "$before" "code-fix sample, before dotnet format: Either and Option" Fixable
-  for id in TFP002 TFP003 TFT001; do
+  for id in TFP001 TFP002 TFP003 TFT001; do
     expect "$id" 1 "$before" "code-fix sample, before dotnet format" Fixable
   done
 
-  # dotnet format takes no -p: options; MSBuild reads the same properties from the environment.
-  if ! formatted=$(AnalyzerVersion="$version" SmokeLanguageExtVersion="$lext" EnableTft001=true RestorePackagesPath="$packages" \
-      dotnet format analyzers "$fix_dir/Smoke.csproj" --diagnostics TFP001 TFP002 TFP003 TFT001 --severity warn --no-restore 2>&1); then
-    echo "$formatted" >&2
-    echo "smoke: FAIL: dotnet format analyzers failed (LanguageExt $lext)" >&2
-    exit 1
-  fi
-
+  format_fixable TFP001 TFP002 TFP003 TFT001 >/dev/null
   after=$(build_fixable)
   succeeded "$after" "code-fix sample after dotnet format"
-  expect TFP001 1 "$after" "dotnet format fixed the Either throw, not the Option one" Fixable
-  for id in TFP002 TFP003 TFT001; do
+  for id in TFP001 TFP002 TFP003 TFT001; do
     expect "$id" 0 "$after" "fixed by dotnet format" Fixable
   done
-  # The TFP001 left over must be the Option throw: a "Return None" applied in bulk would drop its exception.
-  if ! grep -q 'ThrowsOption() => throw new InvalidOperationException();' "$fix_dir/Fixable.cs"; then
+
+  # The Option throw gets a run of its own. dotnet format starts TFP001's Fix All from whichever throw it picks;
+  # with the Either throw still there, a run that picked this one would fix neither, at random.
+  cp "$here/smoke/fixes/FixableOption.cs" "$fix_dir/"
+  before=$(build_fixable)
+  succeeded "$before" "Option sample"
+  expect TFP001 1 "$before" "Option sample, before dotnet format" FixableOption
+  formatted=$(format_fixable TFP001)
+  after=$(build_fixable)
+  succeeded "$after" "Option sample after dotnet format"
+  expect TFP001 1 "$after" "dotnet format left the Option throw" FixableOption
+  # A "Return None" applied in bulk would drop the exception.
+  if ! grep -q 'ThrowsOption() => throw new InvalidOperationException();' "$fix_dir/FixableOption.cs"; then
     echo "smoke: FAIL: dotnet format changed the Option throw; \"Return None\" must never be applied in bulk (LanguageExt $lext)" >&2
     exit 1
   fi
@@ -132,7 +148,14 @@ for lext in "${lext_versions[@]}"; do
     echo "smoke: FAIL: dotnet format didn't load the TFP001 Option fix (ThrowInOptionReturnCodeFixProvider) (LanguageExt $lext)" >&2
     exit 1
   fi
-  echo "smoke: TFP001 Option throw left alone; ThrowInOptionReturnCodeFixProvider loaded and skipped"
+  # The main TFP001 provider has no action for an Option throw, so dotnet format gets no key and KeyedFixesOnly
+  # refuses; docs/rules/TFP001.md quotes this line to users.
+  if ! grep -q "Code fix ThrowInFunctionalReturnCodeFixProvider didn't return a Fix All action" <<<"$formatted"; then
+    echo "$formatted" >&2
+    echo "smoke: FAIL: dotnet format didn't report the main TFP001 fix as having no Fix All action for an Option throw (LanguageExt $lext)" >&2
+    exit 1
+  fi
+  echo "smoke: TFP001 Option throw left alone; ThrowInOptionReturnCodeFixProvider skipped, ThrowInFunctionalReturnCodeFixProvider had no action"
 
   echo "smoke: OK (analyzer $version, LanguageExt $lext)"
 done

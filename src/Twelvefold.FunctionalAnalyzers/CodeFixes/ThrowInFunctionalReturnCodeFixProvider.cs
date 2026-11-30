@@ -38,8 +38,9 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Every action this provider registers has a key, and a Fix All without one is refused (see
-    /// <see cref="KeyedFixesOnly"/>). <c>dotnet format</c> starts Fix All from the first diagnostic's action; when this
-    /// provider has none there (an Option throw, a custom error type) the key is missing and the run changes nothing.
+    /// <see cref="KeyedFixesOnly"/>). <c>dotnet format</c> starts Fix All from the action of whichever diagnostic it
+    /// picks, not the first in source order; when this provider has none there (an Option throw, a custom error type)
+    /// the key is missing and the run changes nothing.
     /// </summary>
     public override FixAllProvider GetFixAllProvider() => KeyedFixesOnly.Instance;
 

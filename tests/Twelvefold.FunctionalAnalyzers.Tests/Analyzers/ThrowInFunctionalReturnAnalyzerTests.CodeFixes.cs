@@ -490,10 +490,11 @@ public class Sample
         Assert.Same(KeyedFixesOnly.Instance, new ThrowInFunctionalReturnCodeFixProvider().GetFixAllProvider());
     }
 
-    // D6: dotnet format starts Fix All from the first throw it finds and passes that action's key. When that throw
-    // has no fix from this provider (an Option throw, a custom error type) the key is missing. A Fix All without a
-    // key is refused outright, so no action this provider registers is ever applied in bulk with no title shown,
-    // even one a future change leaves without a key. The second source has only throws this provider fixes.
+    // D6: dotnet format starts Fix All from whichever throw it picks (not the first in source order) and passes that
+    // action's key. When that throw has no fix from this provider (an Option throw, a custom error type) the key is
+    // missing. A Fix All without a key is refused outright, so no action this provider registers is ever applied in
+    // bulk with no title shown, even one a future change leaves without a key. The second source has only throws this
+    // provider fixes.
     [Theory]
     [InlineData(@"
 public class Sample

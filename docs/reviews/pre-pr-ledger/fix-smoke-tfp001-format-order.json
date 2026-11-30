@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "fix/smoke-tfp001-format-order",
+  "mergeBase": "b9580d3f998a0f48693decbac8a82e0b0c3b146d",
+  "head": "85ed753be402aeda78449ee306ffae9561c76855",
+  "pathCount": 9,
+  "pathDigest": "a5787868cde785c991a2822f175f2c73b500efc7a76110c8246748a18a358b92",
+  "diffDigest": "892fe6e002f41611621fe39cfa91a8b52497873830971a054b973b0a7f93e88f",
+  "reviewedAt": "2026-11-30T08:49:42-06:00",
+  "independenceMode": "independent",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "covered",
+      "evidence": [
+        "Each warning count comes from the build output for its own file (count/expect with a file argument); a failed build stops at succeeded, a failed dotnet format stops in format_fixable",
+        "If FixableOption.cs were never copied, the before-count is 0 against an expected 1 and the leg fails",
+        "'smoke: OK' prints only after every check in the loop body"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "Observed locally: main's package failed the v5 smoke leg, this branch's v4 leg; 8 direct dotnet format runs on the old sample fixed no TFP001 in 4 ('ThrowInFunctionalReturnCodeFixProvider didn't return a Fix All action')",
+        "The archive's CI run on the PR #25 merge failed with the same smoke message",
+        "The new checks are a separate dotnet build count and a grep of the file text; only the provider-name grep is dotnet format's own testimony, and the text check backs it",
+        "The previous ledger's claim that the single-file sample made dotnet format start from the first throw rested on runs that passed by chance; this change no longer depends on dotnet format's order"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "src/Twelvefold.FunctionalAnalyzers/Helpers/KeyedFixesOnly.cs",
+          "lens": "documentation",
+          "tier": "nice-to-have",
+          "claim": "Comments in KeyedFixesOnly, OneKindFixAll, ThrowInFunctionalReturnCodeFixProvider and one test read as source order. Fixed in 85ed753: they now say dotnet format starts from whichever diagnostic it picks.",
+          "resolved": true
+        }
+      ],
+      "limitations": "dotnet format's internal diagnostic ordering was not read from its source; the conclusion rests on observed behavior."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "covered",
+      "evidence": [
+        "FixableOption.cs is copied into the mktemp fix_dir, which the EXIT trap removes and each LanguageExt leg recreates",
+        "git status was clean after the reviewer's smoke run and after five local runs"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "covered",
+      "evidence": [
+        "count keys on '<file>.cs(line,col): warning <id>' with sort -u; the reviewer checked that the patterns for Fixable and FixableOption cannot match each other's lines"
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "ci.yml and release.yml both call eng/smoke.sh; the new run sits unconditionally inside the per-version loop",
+        "The reviewer checked errexit on both new call shapes (format_fixable >/dev/null and formatted=$(format_fixable ...)): each stops the script with exit 1",
+        "Mutation: giving ThrowInOptionReturnCodeFixProvider the batch fixer made the smoke fail ('TFP001 fired 0 time(s), expected 1 (dotnet format left the Option throw)'); reverted",
+        "Fresh validation on 85ed753: dotnet build -c Release 0 warnings; dotnet test -c Release 637 passed (v4), 631 passed (v5); eng/check-package.sh OK; eng/smoke.sh OK on both LanguageExt versions in 3 of 3 runs (5 of 5 on 07c0e9b)"
+      ],
+      "reason": "",
+      "findings": [
+        {
+          "path": "eng/smoke.sh",
+          "lens": "automation",
+          "tier": "nice-to-have",
+          "claim": "The Option-only run could also check for 'ThrowInFunctionalReturnCodeFixProvider didn't return a Fix All action', observing KeyedFixesOnly's refusal in the host. Fixed in 85ed753.",
+          "resolved": true
+        }
+      ],
+      "limitations": "The net11.0 test leg was not run locally; CI runs it. The independent pass read 07c0e9b; 85ed753, which its two findings led to (comments and one smoke grep), was checked by the author."
+    }
+  ],
+  "verdict": "PASS"
+}
