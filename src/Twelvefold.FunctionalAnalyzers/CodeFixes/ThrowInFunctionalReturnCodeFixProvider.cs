@@ -16,15 +16,16 @@ namespace Twelvefold.FunctionalAnalyzers.CodeFixes;
 /// <item><c>Either&lt;Error, R&gt;</c>: <c>Left&lt;Error, R&gt;(Error.New(exception))</c>.</item>
 /// <item><c>Either&lt;L, R&gt;</c> where the exception converts to <c>L</c>: <c>Left&lt;L, R&gt;(exception)</c>.</item>
 /// <item><c>Fin&lt;A&gt;</c>: <c>Error.New(exception)</c> (implicit conversion).</item>
-/// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so).</item>
+/// <item><c>Option&lt;A&gt;</c>: <c>Option&lt;A&gt;.None</c> (the exception is dropped; the title says so). This one is
+/// offered by <see cref="ThrowInOptionReturnCodeFixProvider"/>, which has no Fix All.</item>
 /// </list>
 /// Any other shape (a custom error type, a rethrow, a throw expression that isn't the returned value, other
 /// LanguageExt types) gets no fix; the diagnostic still reports. So does a throw inside a <c>try</c> block with
 /// <c>catch</c> clauses in the same function: a return would skip the catch that the throw runs. And so does a
 /// throw with a preprocessor directive inside it (see <see cref="Directives"/>).
 /// Left and Fin each have their own equivalence key, so Fix All applies one kind. The Option fix drops the
-/// exception and is never applied in bulk: it has no equivalence key, and the Fix All provider refuses a request
-/// without one (see <see cref="KeyedFixesOnly"/>).
+/// exception and is never applied in bulk. A key alone can't keep it out of Fix All: an IDE lists Fix All for every
+/// action of a provider that has a Fix All provider (VS Code does, key or no key), so it lives in a provider without one.
 /// Names are written in the shortest form that binds at the fix location (respecting usings and using static).
 /// The fix is only offered when the edited document compiles (see <see cref="CompileCheck"/>).
 /// </summary>
@@ -35,28 +36,20 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(RuleIdentifiers.ThrowInFunctionalReturn);
 
+    /// <summary>
+    /// Every action this provider registers has a key, and a Fix All without one is refused (see
+    /// <see cref="KeyedFixesOnly"/>). <c>dotnet format</c> starts Fix All from the first diagnostic's action; when this
+    /// provider has none there (an Option throw, a custom error type) the key is missing and the run changes nothing.
+    /// </summary>
     public override FixAllProvider GetFixAllProvider() => KeyedFixesOnly.Instance;
 
+    public override Task RegisterCodeFixesAsync(CodeFixContext context) => RegisterAsync(context, returnNone: false);
+
     /// <summary>
-    /// The batch fixer, except that a Fix All without an equivalence key does nothing. An IDE only offers Fix All
-    /// for an action that has a key. <c>dotnet format</c> doesn't ask: it starts from the first diagnostic's
-    /// action, and when that is "Return None" the key is missing. The batch fixer treats a missing key as a key
-    /// like any other, so it would turn every Option throw into None and drop every exception, with no title shown.
+    /// Registers the fix for the throw at the context's span: "Return None" when <paramref name="returnNone"/> is
+    /// set and the return type is an Option, the Left or Fin failure when it isn't set and the type is one of those.
     /// </summary>
-    private sealed class KeyedFixesOnly : FixAllProvider
-    {
-        public static readonly KeyedFixesOnly Instance = new();
-
-        public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
-            WellKnownFixAllProviders.BatchFixer.GetSupportedFixAllScopes();
-
-        public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext) =>
-            fixAllContext.CodeActionEquivalenceKey is null
-                ? Task.FromResult<CodeAction?>(null)
-                : WellKnownFixAllProviders.BatchFixer.GetFixAsync(fixAllContext);
-    }
-
-    public override async Task RegisterCodeFixesAsync(CodeFixContext context)
+    internal static async Task RegisterAsync(CodeFixContext context, bool returnNone)
     {
         var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
@@ -126,7 +119,7 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         var names = new NameWriter(semanticModel, position);
         var exception = exceptionExpression.WithoutTrivia().ToString();
         var exceptionType = semanticModel.GetTypeInfo(exceptionExpression, context.CancellationToken).Type;
-        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, out var title, out var kind);
+        var failure = CreateFailure(valueType, exception, exceptionType, names, isBranch, returnNone, out var title, out var kind);
         if (failure is null)
         {
             return;
@@ -253,12 +246,24 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
         ITypeSymbol? exceptionType,
         NameWriter names,
         bool isBranch,
+        bool returnNone,
         out string title,
         out string? kind)
     {
         title = "Return a failure instead of throwing";
         kind = null;
         const string errorType = "LanguageExt.Common.Error";
+
+        if (returnNone)
+        {
+            if (!FunctionalTypeInspector.IsOption(valueType))
+            {
+                return null;
+            }
+
+            title = "Return None instead of throwing (drops the exception)";
+            return $"{names.Receiver(valueType)}.None";
+        }
 
         if (FunctionalTypeInspector.IsEither(valueType))
         {
@@ -294,13 +299,6 @@ public sealed class ThrowInFunctionalReturnCodeFixProvider : CodeFixProvider
 
             // In a ?: or switch branch, a bare Error only converts to Fin through C# 9 target typing.
             return isBranch ? $"({names.Type(valueType)}){error}" : error;
-        }
-
-        if (FunctionalTypeInspector.IsOption(valueType))
-        {
-            title = "Return None instead of throwing (drops the exception)";
-            kind = null; // no Fix All for this one: an exception is dropped one at a time, with the title in view
-            return $"{names.Receiver(valueType)}.None";
         }
 
         return null;
