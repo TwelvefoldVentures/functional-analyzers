@@ -148,7 +148,14 @@ for lext in "${lext_versions[@]}"; do
     echo "smoke: FAIL: dotnet format didn't load the TFP001 Option fix (ThrowInOptionReturnCodeFixProvider) (LanguageExt $lext)" >&2
     exit 1
   fi
-  echo "smoke: TFP001 Option throw left alone; ThrowInOptionReturnCodeFixProvider loaded and skipped"
+  # The main TFP001 provider has no action for an Option throw, so dotnet format gets no key and KeyedFixesOnly
+  # refuses; docs/rules/TFP001.md quotes this line to users.
+  if ! grep -q "Code fix ThrowInFunctionalReturnCodeFixProvider didn't return a Fix All action" <<<"$formatted"; then
+    echo "$formatted" >&2
+    echo "smoke: FAIL: dotnet format didn't report the main TFP001 fix as having no Fix All action for an Option throw (LanguageExt $lext)" >&2
+    exit 1
+  fi
+  echo "smoke: TFP001 Option throw left alone; ThrowInOptionReturnCodeFixProvider skipped, ThrowInFunctionalReturnCodeFixProvider had no action"
 
   echo "smoke: OK (analyzer $version, LanguageExt $lext)"
 done

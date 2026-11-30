@@ -9,10 +9,11 @@ namespace Twelvefold.FunctionalAnalyzers.Helpers;
 /// without a key is taken to mean that kind.
 /// <para>
 /// An IDE always asks with the key of the action the user picked. <c>dotnet format</c> doesn't pick: it asks the
-/// provider for the fix of the first diagnostic it finds and passes that action's key on. When that diagnostic has
-/// no fix (a blocking call in a synchronous member, a Match handler with no logger in scope) the key is missing,
-/// the batch fixer finds no action with a missing key, and nothing is fixed in the whole solution, with exit
-/// code 0. With the key filled in, the diagnostics that have a fix get it and the others stay reported.
+/// provider for the fix of the first diagnostic in its own list, which isn't source order, and passes that action's
+/// key on. When that diagnostic has no fix (a blocking call in a synchronous member, a Match handler with no logger
+/// in scope) the key is missing, the batch fixer finds no action with a missing key, and nothing is fixed in the
+/// whole solution, with exit code 0. With the key filled in, the diagnostics that have a fix get it and the others
+/// stay reported.
 /// </para>
 /// </summary>
 internal sealed class OneKindFixAll : FixAllProvider
