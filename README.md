@@ -4,12 +4,12 @@ Roslyn analyzers and code fixes for C# written with [LanguageExt](https://github
 
 The rules came out of [Twelvefold Ventures](https://twelvefoldventures.com)' own codebase, where they run on every build. One package works with **LanguageExt v4 and v5**.
 
-> **Status:** release candidate. `1.0.0-rc.1` is the first build on nuget.org. Until 1.0.0 ships, `dotnet add package` needs `--prerelease`.
+> **Status:** release candidate. `1.0.0-rc.1` is the first build on nuget.org, so the install command below carries `--prerelease` until 1.0.0 ships.
 
 ## Install
 
 ```bash
-dotnet add package Twelvefold.FunctionalAnalyzers
+dotnet add package Twelvefold.FunctionalAnalyzers --prerelease
 ```
 
 The package is a development dependency: it runs at build time and in the IDE, and it adds nothing to your app's output. It stays out of your own package's dependencies as long as the reference is private.
