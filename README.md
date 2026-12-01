@@ -4,12 +4,12 @@ Roslyn analyzers and code fixes for C# written with [LanguageExt](https://github
 
 The rules came out of [Twelvefold Ventures](https://twelvefoldventures.com)' own codebase, where they run on every build. One package works with **LanguageExt v4 and v5**.
 
-> **Status:** pre-release. 1.0.0 is not on nuget.org yet.
+> **Status:** release candidate. `1.0.0-rc.1` is the first build on nuget.org, so the install command below carries `--prerelease` until 1.0.0 ships.
 
 ## Install
 
 ```bash
-dotnet add package Twelvefold.FunctionalAnalyzers
+dotnet add package Twelvefold.FunctionalAnalyzers --prerelease
 ```
 
 The package is a development dependency: it runs at build time and in the IDE, and it adds nothing to your app's output. It stays out of your own package's dependencies as long as the reference is private.
@@ -17,7 +17,7 @@ The package is a development dependency: it runs at build time and in the IDE, a
 `dotnet add package` marks the reference private (`PrivateAssets="all"`), with or without central package management, and so does a `GlobalPackageReference`. If you write the reference by hand, for example in a `Directory.Build.props`, add that attribute yourself:
 
 ```xml
-<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0" PrivateAssets="all" />
+<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0-rc.1" PrivateAssets="all" />
 ```
 
 Without it, your packed library lists the analyzer as a dependency, and it runs on the code of every project that references yours.
@@ -153,8 +153,9 @@ dotnet test -c Release                                  # LanguageExt v4, .NET 1
 dotnet test -c Release -p:LanguageExtVersion=5          # LanguageExt v5
 dotnet test -c Release -p:TestTargetFramework=net11.0   # .NET 11
 dotnet pack src/Twelvefold.FunctionalAnalyzers -c Release -o artifacts
-eng/check-package.sh artifacts/Twelvefold.FunctionalAnalyzers.1.0.0.nupkg
-eng/smoke.sh 1.0.0
+version=$(dotnet msbuild src/Twelvefold.FunctionalAnalyzers -getProperty:Version)
+eng/check-package.sh "artifacts/Twelvefold.FunctionalAnalyzers.$version.nupkg"
+eng/smoke.sh "$version"
 ```
 
 See [AGENTS.md](AGENTS.md) for the conventions this repo follows and [CHANGELOG.md](CHANGELOG.md) for what's changed.

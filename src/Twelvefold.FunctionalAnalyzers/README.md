@@ -30,7 +30,7 @@ The .NET 9 SDK or later, or Visual Studio 2022 17.12 or later (Roslyn 4.12). An 
 The package is a development dependency, so it adds nothing to your build output. `dotnet add package` marks the reference private (`PrivateAssets="all"`), with or without central package management, and so does a `GlobalPackageReference`. If you write the reference by hand, for example in a `Directory.Build.props`, add that attribute yourself:
 
 ```xml
-<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0" PrivateAssets="all" />
+<PackageReference Include="Twelvefold.FunctionalAnalyzers" Version="1.0.0-rc.1" PrivateAssets="all" />
 ```
 
 Without it, your packed library lists the analyzer as a dependency, and it runs on the code of every project that references yours.
