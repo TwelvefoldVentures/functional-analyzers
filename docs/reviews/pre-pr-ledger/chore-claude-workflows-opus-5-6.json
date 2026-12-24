@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "digestVersion": 2,
+  "branch": "chore/claude-workflows-opus-5-6",
+  "mergeBase": "582dbe9ff90f767c1beb4f7c6c5dee206dacb57d",
+  "head": "1e2a20a07b85659c0b52d629b7832eca88be0ca5",
+  "pathCount": 2,
+  "pathDigest": "608d5e889723e28d51718c25111cf0dd9675fe85069ad55b2f351c1f1c588a27",
+  "diffDigest": "7caa0959341658da0dcc1d10d66d36538065814603e41195ff57b453aee9cb64",
+  "reviewedAt": "2026-12-24T12:57:24-06:00",
+  "independenceMode": "independent",
+  "deterministicChecks": "pass",
+  "semanticPassComplete": true,
+  "families": [
+    {
+      "family": "derived-state-invariants",
+      "status": "not-applicable",
+      "evidence": [],
+      "reason": "No aggregate, count or completion state that a check reads is touched.",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "evidence-provenance",
+      "status": "covered",
+      "evidence": [
+        "Claude Code 2.1.332 was run with --model claude-opus-5-6 and answered from that model."
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": "Run on a workstation; the first review run here is the live check."
+    },
+    {
+      "family": "failure-path-artifact-lifecycle",
+      "status": "not-applicable",
+      "evidence": [],
+      "reason": "No step, output or cleanup path changes.",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "semantic-identity-deduplication",
+      "status": "not-applicable",
+      "evidence": [],
+      "reason": "No identity or matching logic is touched; only the model id changes.",
+      "findings": [],
+      "limitations": ""
+    },
+    {
+      "family": "verification-gate-arming",
+      "status": "covered",
+      "evidence": [
+        "Triggers, permissions and the denied tools are unchanged."
+      ],
+      "reason": "",
+      "findings": [],
+      "limitations": ""
+    }
+  ],
+  "verdict": "PASS"
+}
